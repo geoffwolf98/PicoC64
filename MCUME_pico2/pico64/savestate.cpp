@@ -93,6 +93,7 @@ bool state_load(int slot) {
     cpu.vic.charsetPtrBase = dec_ptr(h.charset_base);
     cpu.vic.charsetPtr = dec_ptr(h.charset);
     cpu.vic.bitmapPtr = dec_ptr(h.bitmap);
+    { extern uint8_t cpuport_data; cpuport_data = cpu.RAM[1]; }   // data register is not in the state
     cpu.plamap_r = (rarray_t *)&PLA_READ[h.pla_index & 7];
     cpu.plamap_w = (warray_t *)&PLA_WRITE[h.pla_index & 7];
     for (int i = 0; i < 25; i++) { sid_shadow[i] = h.sid[i]; playSID.setreg(i, h.sid[i]); }

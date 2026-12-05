@@ -90,13 +90,24 @@ uint8_t r_rnd(uint32_t address)		{ return 255;} //Random for $DE00-$DFFF
 void w_ram( uint32_t address, uint8_t value )	{ 
     cpu.RAM[address ]=value; 
 }
+// PicoC64: 6510 I/O port. $00 is the direction register, cpuport_data the data register;
+// cpu.RAM[1] holds what a read of $01 returns. Lines set as inputs: bits 0-2 and 4 are pulled
+// high, bit 5 low, bits 3, 6 and 7 keep their last driven level. The banking follows the pins, not
+// just the data register (Teensy64 ignored $00).
+uint8_t cpuport_data = 0x37;
+static uint8_t cpuport_level = 0xFF;   // last level driven on each line
+void cpuport_update(void) {
+	uint8_t dir = cpu.RAM[0];
+	cpuport_level = (cpuport_level & ~dir) | (cpuport_data & dir);
+	cpu.RAM[1] = (cpuport_data & dir) | (~dir & (0x17 | (cpuport_level & 0xC8)));
+	uint8_t cfg = (cpuport_data | ~dir) & 0x07;
+	cpu.plamap_r = (rarray_t*)&PLA_READ[cfg];
+	cpu.plamap_w = (warray_t*)&PLA_WRITE[cfg];
+}
 void w_ramz( uint32_t address, uint8_t value )	{ 
+	if (address == 1) { cpuport_data = value; cpuport_update(); return; }
 	cpu.RAM[address]=value;  //zeropage
-	if (address==1) {	//6510 Port
-		value &= 0x07;
-		cpu.plamap_r = (rarray_t*)&PLA_READ[value];
-		cpu.plamap_w = (warray_t*)&PLA_WRITE[value];
-	  } 
+	if (address == 0) cpuport_update();
 	} 
 void w_vic( uint32_t address, uint8_t value )	{ vic_write(address, value); }
 void w_col( uint32_t address, uint8_t value )	{ cpu.vic.COLORRAM[address & 0x3FF] = value & 0x0F;}
@@ -1102,6 +1113,7 @@ void resetPLA(void) {
 	};
 
 	cpu.RAM[0] = 0x2F;
+	cpuport_data = 0x1F;
 	cpu.RAM[1] = 0x1F;	
 
 /* Cartriges : 

@@ -33,6 +33,8 @@ extern warray_t PLA_WRITE[8];
 extern uint8_t sid_shadow[32];
 extern AudioPlaySID playSID;
 void vic_adrchange(void);
+extern uint8_t cpuport_data;
+void cpuport_update(void);
 
 static const char MAGIC[] = "VICE Snapshot File\x1a";   // 19 bytes
 static const char VMAGIC[] = "VICE Version\x1a";          // 13 bytes
@@ -148,12 +150,10 @@ int vsf_load(const char *path) {
     if (!rd(&f, m[M_MEM].off + 4, cpu.RAM, 65536)) { f_close(&f); return VSF_ERR_READ; }
     f_close(&f);
 
-    // 6510 port: lines set as inputs float high (pull-ups)
+    // 6510 port (lines set as inputs are pulled high)
     cpu.RAM[0] = mem4[1];
-    cpu.RAM[1] = mem4[0];
-    uint8_t eff = ((mem4[0] & mem4[1]) | ~mem4[1]) & 7;
-    cpu.plamap_r = (rarray_t *)&PLA_READ[eff];
-    cpu.plamap_w = (warray_t *)&PLA_WRITE[eff];
+    cpuport_data = mem4[0];
+    cpuport_update();
     cpu._exrom = 1; cpu._game = 1;
 
     restore_cia(1, cia1b);

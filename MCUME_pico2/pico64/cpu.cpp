@@ -97,7 +97,9 @@ void cpu_nmi();
 static inline void cpu_irq();
 
 INLINEOP uint8_t read6502(const uint32_t address) __attribute__ ((hot));
-INLINEOP uint8_t read6502(const uint32_t address) {
+INLINEOP uint8_t read6502(const uint32_t address32) {
+	// PicoC64: wrap at 64K (an operand fetch at $FFFF+1 indexed past the PLA table)
+	const uint32_t address = address32 & 0xFFFF;
 	return (*cpu.plamap_r)[address >> 8](address);
 }
 
@@ -108,7 +110,8 @@ INLINEOP uint8_t read6502ZP(const uint32_t address) {
 
 /* Ein Schreibzugriff auf einen ROM-Bereich speichert das Byte im „darunterliegenden” RAM. */
 INLINEOP void write6502(const uint32_t address, const uint8_t value) __attribute__ ((hot));
-INLINEOP void write6502(const uint32_t address, const uint8_t value) {
+INLINEOP void write6502(const uint32_t address32, const uint8_t value) {
+ const uint32_t address = address32 & 0xFFFF;
  (*cpu.plamap_w)[address>>8](address, value);
 }
 
@@ -1063,8 +1066,13 @@ INLINEOP void axs() { //aka SBX
 	signcalc(cpu.x);
 }
 
-INLINEOP void ahx() { //todo (is unstable)
-	UNSUPPORTED
+INLINEOP void ahx() { // SHA/AHX (zp),Y: store A & X & (high byte of the pointer + 1); a page
+	// crossing replaces the high byte of the target with that value (as unstable_store below)
+	uint16_t base = cpu.ea - cpu.y;
+	uint8_t v = cpu.a & cpu.x & (uint8_t)((base >> 8) + 1);
+	uint16_t ea = cpu.ea;
+	if ((ea ^ base) & 0xFF00) ea = (ea & 0x00FF) | (v << 8);
+	write6502(ea, v);
 }
 
 INLINEOP void anc() {
@@ -1245,9 +1253,9 @@ OPCODE void op0x1B(void) { //undocumented
 	slo();
 }
 
-OPCODE void op0x1C(void) { //nop
+OPCODE void op0x1C(void) { //nop abs,X (PicoC64: it skipped no operand, so its 2 bytes ran as code)
 	cpu.ticks = 4;
-	 //();
+	absx_t();
 }
 
 OPCODE void op0x1D(void) {
@@ -2363,7 +2371,7 @@ OPCODE void op0xE0(void) {
 }
 
 OPCODE void op0xE1(void) {
-	cpu.ticks = 5;
+	cpu.ticks = 6;   // PicoC64: SBC (zp,X) takes 6 cycles (was 5)
 	indx();
 	sbc();
 }
