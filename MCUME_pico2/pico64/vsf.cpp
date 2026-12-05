@@ -1,0 +1,183 @@
+// vsf.cpp - load VICE C64 snapshot files (.vsf)
+//
+// Format (VICE src/snapshot.c): 19 byte magic "VICE Snapshot File\x1a", major,
+// minor, 16 byte machine name, optionally a "VICE Version\x1a" block, then
+// modules: 16 byte name, major, minor, DWORD size (includes the 22 byte module
+// header), data. Module layouts are from VICE maincpu.c, c64memsnapshot.c,
+// ciacore.c, vicii-snapshot.c and sid-snapshot.c. Only state the Teensy64 core
+// can represent is restored; cycle-exact pipeline state is dropped, which is
+// harmless for snapshots taken at ordinary points in a program.
+//
+// Part of PicoC64. Copyright (C) 2026 geoffwolf98 and PicoC64 contributors.
+// This program is free software: you can redistribute it and/or modify it under
+// the terms of the GNU General Public License as published by the Free Software
+// Foundation, either version 3 of the License, or (at your option) any later
+// version. It is distributed WITHOUT ANY WARRANTY; see the file COPYING.
+// Credits for the code PicoC64 builds on: PICOC64.md in the repository root.
+#include <string.h>
+#include <stdint.h>
+#include "cpu.h"
+#include "cia1.h"
+#include "cia2.h"
+#include "vic.h"
+#include "vsf.h"
+#include "vdrive.h"
+#include "drive1541.h"
+#include "reSID.h"
+extern "C" {
+#include "ff.h"
+}
+extern rarray_t PLA_READ[8];
+extern warray_t PLA_WRITE[8];
+extern uint8_t sid_shadow[32];
+extern AudioPlaySID playSID;
+void vic_adrchange(void);
+
+static const char MAGIC[] = "VICE Snapshot File\x1a";   // 19 bytes
+static const char VMAGIC[] = "VICE Version\x1a";          // 13 bytes
+#define HDR 37
+#define MODHDR 22
+
+bool vsf_is_snapshot(const char *path) {
+    FIL f; UINT n; char b[HDR];
+    if (f_open(&f, path, FA_READ) != FR_OK) return false;
+    bool ok = f_read(&f, b, HDR, &n) == FR_OK && n == HDR && !memcmp(b, MAGIC, 19);
+    f_close(&f);
+    return ok;
+}
+
+const char *vsf_error(int e) {
+    switch (e) {
+        case VSF_ERR_OPEN: return "Cannot open file";
+        case VSF_ERR_NOTVSF: return "Not a VICE snapshot";
+        case VSF_ERR_MACHINE: return "Snapshot is not from a C64";
+        case VSF_ERR_MISSING: return "Snapshot lacks CPU/RAM/CIA/VIC";
+        case VSF_ERR_CART: return "Snapshot needs a cartridge";
+        case VSF_ERR_READ: return "Read error in snapshot";
+    }
+    return "OK";
+}
+
+enum { M_CPU, M_MEM, M_CIA1, M_CIA2, M_VIC, M_SID, M_CART, M_N };
+static const char *const mnames[M_N] = { "MAINCPU", "C64MEM", "CIA1", "CIA2", "VIC-II", "SID", "C64CART" };
+// minimum data sizes we index into
+static const uint32_t mmin[M_N] = { 11, 65540, 33, 33, 1194, 32, 1 };
+
+struct mod { uint32_t off, size; uint8_t ma, mi; };
+
+static bool rd(FIL *f, uint32_t off, void *b, UINT len) {
+    UINT n;
+    return f_lseek(f, off) == FR_OK && f_read(f, b, len, &n) == FR_OK && n == len;
+}
+
+static void restore_cia(int which, const uint8_t *d) {
+    tcia &c = which == 1 ? cpu.cia1 : cpu.cia2;
+    void (*w)(uint32_t, uint8_t) = which == 1 ? cia1_write : cia2_write;
+    c.R[2] = d[2]; c.R[3] = d[3];                // DDRs first
+    if (which == 2) cia2_write(0, d[0]);         // sets VIC bank + IEC lines
+    else c.R[0] = d[0];
+    c.R[1] = d[1];
+    c.R16[0x04 / 2] = d[4] | d[5] << 8;          // timer A counter
+    c.R16[0x06 / 2] = d[6] | d[7] << 8;          // timer B counter
+    c.W16[0x04 / 2] = d[16] | d[17] << 8;        // timer A latch
+    c.W16[0x06 / 2] = d[18] | d[19] << 8;        // timer B latch
+    c.R[0x0C] = d[12];
+    // TOD: with CRB bit 7 clear, writes set the clock (hours stop it, tenths restart it)
+    c.R[0x0F] = 0;
+    w(0x0B, d[11]); w(0x0A, d[10]); w(0x09, d[9]); w(0x08, d[8]);
+    c.R[0x0F] = 0x80;                            // alarm: todalarm[0..3] = ten, sec, min, hr
+    w(0x0B, d[26]); w(0x0A, d[25]); w(0x09, d[24]); w(0x08, d[23]);
+    c.TODfrozen = 0;
+    c.W[0x0D] = d[13] & 0x1f;                    // interrupt mask
+    c.R[0x0D] = d[20] & 0x9f;                    // pending flags (bit 7 = IRQ asserted)
+    c.R[0x0E] = d[14] & ~0x10;
+    c.R[0x0F] = d[15] & ~0x10;
+}
+
+int vsf_load(const char *path) {
+    FIL f;
+    if (f_open(&f, path, FA_READ) != FR_OK) return VSF_ERR_OPEN;
+    uint8_t h[HDR];
+    if (!rd(&f, 0, h, HDR) || memcmp(h, MAGIC, 19)) { f_close(&f); return VSF_ERR_NOTVSF; }
+    if (strncmp((const char *)h + 21, "C64", 16) && strncmp((const char *)h + 21, "C64SC", 16)) {
+        f_close(&f); return VSF_ERR_MACHINE;
+    }
+    uint32_t fsize = (uint32_t)f_size(&f), off = HDR;
+    // VICE 3.x: optional version block after the machine name
+    uint8_t vb[13 + 4 + 4];
+    if (rd(&f, off, vb, 13) && !memcmp(vb, VMAGIC, 13)) off += 13 + 4 + 4;   // magic, 4 version bytes, svn rev
+
+    mod m[M_N]; memset(m, 0, sizeof(m));
+    while (off + MODHDR <= fsize) {
+        uint8_t mh[MODHDR];
+        if (!rd(&f, off, mh, MODHDR)) break;
+        uint32_t sz = mh[18] | mh[19] << 8 | mh[20] << 16 | (uint32_t)mh[21] << 24;
+        if (sz < MODHDR || off + sz > fsize) break;
+        char nm[17]; memcpy(nm, mh, 16); nm[16] = 0;
+        for (int i = 0; i < M_N; i++)
+            if (!strcmp(nm, mnames[i]) && !m[i].size) { m[i].off = off + MODHDR; m[i].size = sz - MODHDR; m[i].ma = mh[16]; m[i].mi = mh[17]; }
+        off += sz;
+    }
+    for (int i = 0; i < M_N; i++) {
+        if (i == M_SID || i == M_CART) continue;
+        if (m[i].size < mmin[i]) { f_close(&f); return VSF_ERR_MISSING; }
+    }
+    uint8_t cpub[11], mem4[4], cia1b[33], cia2b[33], sidb[32], cart = 0;
+    static uint8_t vicb[1194];   // static: keep it off the small core0 stack
+    if (!rd(&f, m[M_CPU].off, cpub, 11) || !rd(&f, m[M_MEM].off, mem4, 4)
+        || !rd(&f, m[M_CIA1].off, cia1b, 33) || !rd(&f, m[M_CIA2].off, cia2b, 33)
+        || !rd(&f, m[M_VIC].off, vicb, sizeof(vicb))) { f_close(&f); return VSF_ERR_READ; }
+    bool have_sid = m[M_SID].size >= 32 && rd(&f, m[M_SID].off + m[M_SID].size - 32, sidb, 32);
+    if (m[M_CART].size && rd(&f, m[M_CART].off, &cart, 1) && cart) { f_close(&f); return VSF_ERR_CART; }
+    if (mem4[2] || mem4[3]) { f_close(&f); return VSF_ERR_CART; }   // EXROM/GAME asserted
+
+    // ---- validated: reset the machine, then overwrite it ----
+    vdrive_reset_bus();
+    drive1541_reset();
+    resetCia1();
+    resetCia2();
+    resetVic();
+    cpu.exactTiming = 0;
+    if (!rd(&f, m[M_MEM].off + 4, cpu.RAM, 65536)) { f_close(&f); return VSF_ERR_READ; }
+    f_close(&f);
+
+    // 6510 port: lines set as inputs float high (pull-ups)
+    cpu.RAM[0] = mem4[1];
+    cpu.RAM[1] = mem4[0];
+    uint8_t eff = ((mem4[0] & mem4[1]) | ~mem4[1]) & 7;
+    cpu.plamap_r = (rarray_t *)&PLA_READ[eff];
+    cpu.plamap_w = (warray_t *)&PLA_WRITE[eff];
+    cpu._exrom = 1; cpu._game = 1;
+
+    restore_cia(1, cia1b);
+    restore_cia(2, cia2b);           // before the VIC: sets cpu.vic.bank
+
+    // VIC-II
+    memcpy(cpu.vic.COLORRAM, vicb + 43, 1024);
+    for (int i = 0; i < 1024; i++) cpu.vic.COLORRAM[i] &= 0x0f;
+    cpu.vic.rasterLine = (vicb[1117] | vicb[1118] << 8) % 312;
+    const uint8_t *r = vicb + 1119;
+    for (int i = 0; i <= 0x2E; i++) {
+        if (i == 0x19 || i == 0x1E || i == 0x1F) continue;
+        vic_write(i, r[i]);
+    }
+    cpu.vic.R[0x1E] = vicb[1185];    // sprite-sprite collisions
+    cpu.vic.R[0x1F] = vicb[1183];    // sprite-background collisions
+    cpu.vic.R[0x19] = vicb[1193] & 0x8f;
+    cpu.vic.idle = vicb[1067] ? 1 : 0;
+    cpu.vic.vcbase = vicb[1191] | vicb[1192] << 8;
+    cpu.vic.denLatch = r[0x11] & 0x10;
+    vic_adrchange();
+
+    // SID (the 32 register bytes are the last 32 bytes in every module version)
+    if (have_sid)
+        for (int i = 0; i < 25; i++) { sid_shadow[i] = sidb[i]; playSID.setreg(i, sidb[i]); }
+
+    // CPU
+    cpu.a = cpub[4]; cpu.x = cpub[5]; cpu.y = cpub[6]; cpu.sp = cpub[7];
+    cpu.pc = cpub[8] | cpub[9] << 8;
+    cpu.cpustatus = cpub[10] | 0x20;
+    cpu.nmi = (cpu.cia2.R[0x0D] & 0x80) ? 1 : 0;   // NMI edge already taken
+    cpu.nmiLine = 0;
+    return VSF_OK;
+}

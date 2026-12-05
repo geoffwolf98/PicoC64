@@ -10,7 +10,9 @@ for credits and licences.
 - Virtual 1541 drives 8 and 9 for .d64 images. Drive 9 can hold a new blank disk.
   LOAD, SAVE, SEQ files and block commands are supported.
 - True 1541 drive emulation, ported from Frodo, for fastloaders. G64 images work too.
-- You can browse inside .zip files for .d64, .g64 and .prg.
+- You can browse inside .zip files for .d64, .g64, .prg and .vsf.
+- VICE snapshots (.vsf) load from F10 > P, F10 > L > S, or the drive browsers. They are
+  recognised by content, so a snapshot saved with the wrong name (e.g. .d64) still loads.
 - F10 menu: disk images, PRG loader, joystick port, turbo, screen scale, CPU speed,
   save states, FTP server, Bluetooth gamepads, power settings and a key reference.
 - Bluetooth gamepads, Classic and BLE (tested with an Amazon Luna), and stereo SID sound.
@@ -53,7 +55,11 @@ The full list is in F10 > K.
 
 ## Building
 
-You need the Pico SDK 2.x.
+You need Pico SDK 2.2.0 or later, cloned with its submodules (BTstack, cyw43, lwIP):
+
+```
+git clone -b 2.2.0 --recurse-submodules https://github.com/raspberrypi/pico-sdk.git
+```
 
 ```
 cd MCUME_pico2

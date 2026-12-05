@@ -26,6 +26,7 @@ extern "C" {
 #include "radio.h"
 #include "btpad.h"
 #include "savestate.h"
+#include "vsf.h"
 #include "cpu.h"
 extern "C" {
 #include "ff.h"
@@ -613,6 +614,27 @@ static bool load_prg_and_run(const char *path) {
     return true;
 }
 
+static bool ask_yes(const char *a, const char *b) {
+    mclear();
+    mtext(1, 8, a, YELLOW);
+    mtext(1, 10, b, WHITE);
+    mtext(1, 13, "Y = yes, any other key = no", GRAY);
+    lcd_spi_raise_cs();
+    int c = menu_wait_key();
+    return c == 'y' || c == 'Y';
+}
+
+// Picked file is a VICE snapshot (checked by content, whatever its name)?
+// Returns -1 if not, 1 if it was loaded (close the menu), 0 if declined or failed.
+static int offer_vsf(const char *path, bool ask) {
+    if (!vsf_is_snapshot(path)) return -1;
+    if (ask && !ask_yes("This is a VICE snapshot.", "Load it now?")) return 0;
+    int e = vsf_load(path);
+    if (e == VSF_OK) return 1;
+    show_message("Snapshot not loaded:", vsf_error(e));
+    return 0;
+}
+
 static int autostart_run_pending = 0;
 bool help_redraw = false;   // frames to wait before typing RUN after LOAD"*",8,1
 
@@ -924,11 +946,20 @@ static bool state_screen(bool save) {
         mtext(1, 2 + i, l, state_exists(i) ? WHITE : GRAY);
     }
     mtext(1, 9, "States are files c64/STATEn.C64S", GRAY);
+    if (!save) mtext(1, 11, "S  Load a VICE snapshot (.vsf)");
     mtext(0, 19, "1-4 = choose slot, Esc = back", GRAY);
     lcd_spi_raise_cs();
     while (true) {
         int c = menu_wait_key();
         if (c == 0xB1 || c == 0x90 || c == 0x85) return false;
+        if (!save && (c == 's' || c == 'S')) {
+            static char vsfdir[128] = "";
+            char path[160];
+            if (browse(" VICE snapshot", ".VSF|.ZIP", nullptr, 0, vsfdir, path, sizeof(path)) != 0) return false;
+            int v = offer_vsf(path, false);
+            if (v < 0) show_message("Not a VICE snapshot:", basename_of(path));
+            return v == 1;
+        }
         if (c < '1' || c > '4') continue;
         int slot = c - '0';
         if (save) {
@@ -996,9 +1027,12 @@ static void run_menu(void) {
         case 'p': {
             static char prgdir[128] = "";
             char path[160];
-            int k = browse(" Load PRG", ".PRG|.ZIP", nullptr, 0, prgdir, path, sizeof(path));
+            int k = browse(" Load PRG or snapshot", ".PRG|.VSF|.ZIP", nullptr, 0, prgdir, path, sizeof(path));
             if (k == 0) {
-                if (load_prg_and_run(path)) done = true;
+                int v = offer_vsf(path, false);
+                if (v == 1) done = true;
+                else if (v == 0) {}
+                else if (load_prg_and_run(path)) done = true;
                 else show_message("Could not load", basename_of(path));
             }
             break;
@@ -1008,6 +1042,9 @@ static void run_menu(void) {
             const char *ex[] = {"<Eject: use loose files in c64/>"};
             char path[160];
             int k = browse(" Drive 8 image (read-only)", ".D64|.G64|.ZIP", ex, 1, d64dir8, path, sizeof(path));
+            int v = k == 1 ? offer_vsf(path, true) : -1;
+            if (v == 1) { done = true; break; }
+            if (v == 0) break;
             if (k == 0) vdrive_eject(8);
             else if (k == 1 && !vdrive_mount(8, path, true)) show_message("Could not mount", basename_of(path));
             else if (k == 1 && vdrive_is_g64(8) && !drive1541_enabled()) {
@@ -1023,6 +1060,9 @@ static void run_menu(void) {
             const char *ex[] = {"<New blank image>", "<Eject>"};
             char path[160];
             int k = browse(" Drive 9 image (writable)", ".D64|.ZIP", ex, 2, d64dir9, path, sizeof(path));
+            int v = k == 2 ? offer_vsf(path, true) : -1;
+            if (v == 1) { done = true; break; }
+            if (v == 0) break;
             if (k == 0) {
                 char label[17];
                 next_blank_name(path, sizeof(path), label);
