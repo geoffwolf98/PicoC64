@@ -3,7 +3,8 @@
 // Format (VICE src/snapshot.c): 19 byte magic "VICE Snapshot File\x1a", major,
 // minor, 16 byte machine name, optionally a "VICE Version\x1a" block, then
 // modules: 16 byte name, major, minor, DWORD size (includes the 22 byte module
-// header), data. Module layouts are from VICE maincpu.c, c64memsnapshot.c,
+// header), data. Snapshot 1.x (VICE 2.x) and 2.0 (VICE 3.x: 64 bit CPU clock), from
+// x64 or x64sc (different VIC-II module layouts) are handled. Module layouts are from VICE maincpu.c, c64memsnapshot.c,
 // ciacore.c, vicii-snapshot.c and sid-snapshot.c. Only state the Teensy64 core
 // can represent is restored; cycle-exact pipeline state is dropped, which is
 // harmless for snapshots taken at ordinary points in a program.
@@ -58,10 +59,15 @@ const char *vsf_error(int e) {
     return "OK";
 }
 
-enum { M_CPU, M_MEM, M_CIA1, M_CIA2, M_VIC, M_SID, M_CART, M_N };
-static const char *const mnames[M_N] = { "MAINCPU", "C64MEM", "CIA1", "CIA2", "VIC-II", "SID", "C64CART" };
-// minimum data sizes we index into
-static const uint32_t mmin[M_N] = { 11, 65540, 33, 33, 1194, 32, 1 };
+enum { M_CPU, M_MEM, M_CIA1, M_CIA2, M_VIC, M_VICSC, M_SID, M_CART, M_N };
+static const char *const mnames[M_N] = { "MAINCPU", "C64MEM", "CIA1", "CIA2", "VIC-II", "VIC-IISC", "SID", "C64CART" };
+
+// VIC-II module layouts: x64 ("VIC-II", vicii/vicii-snapshot.c) and x64sc ("VIC-IISC", or
+// "VIC-II" in a C64SC snapshot before module 1.4; viciisc/vicii-snapshot.c)
+struct viclay { uint16_t regs, colram, raster, irq, idle, vcbase, sbcoll, sscoll, size; };
+static const viclay VIC_X64 = { 1119, 43, 1117, 1193, 1067, 1191, 1183, 1185, 1194 };
+static const viclay VIC_X64SC = { 1, 761, 73, 78, 697, 701, 695, 694, 1785 };
+#define VICBUF 1785
 
 struct mod { uint32_t off, size; uint8_t ma, mi; };
 
@@ -99,9 +105,9 @@ int vsf_load(const char *path) {
     if (f_open(&f, path, FA_READ) != FR_OK) return VSF_ERR_OPEN;
     uint8_t h[HDR];
     if (!rd(&f, 0, h, HDR) || memcmp(h, MAGIC, 19)) { f_close(&f); return VSF_ERR_NOTVSF; }
-    if (strncmp((const char *)h + 21, "C64", 16) && strncmp((const char *)h + 21, "C64SC", 16)) {
-        f_close(&f); return VSF_ERR_MACHINE;
-    }
+    bool is_sc = !strncmp((const char *)h + 21, "C64SC", 16);
+    if (strncmp((const char *)h + 21, "C64", 16) && !is_sc) { f_close(&f); return VSF_ERR_MACHINE; }
+    uint32_t clk = h[19] >= 2 ? 8 : 4;          // VICE 3.x (snapshot 2.x) stores CPU clocks as 64 bit
     uint32_t fsize = (uint32_t)f_size(&f), off = HDR;
     // VICE 3.x: optional version block after the machine name
     uint8_t vb[13 + 4 + 4];
@@ -118,17 +124,18 @@ int vsf_load(const char *path) {
             if (!strcmp(nm, mnames[i]) && !m[i].size) { m[i].off = off + MODHDR; m[i].size = sz - MODHDR; m[i].ma = mh[16]; m[i].mi = mh[17]; }
         off += sz;
     }
-    for (int i = 0; i < M_N; i++) {
-        if (i == M_SID || i == M_CART) continue;
-        if (m[i].size < mmin[i]) { f_close(&f); return VSF_ERR_MISSING; }
-    }
-    uint8_t cpub[11], mem4[4], cia1b[33], cia2b[33], sidb[32], cart = 0;
-    static uint8_t vicb[1194];   // static: keep it off the small core0 stack
-    if (!rd(&f, m[M_CPU].off, cpub, 11) || !rd(&f, m[M_MEM].off, mem4, 4)
+    if (m[M_VICSC].size) { m[M_VIC] = m[M_VICSC]; is_sc = true; }
+    const viclay &vl = is_sc ? VIC_X64SC : VIC_X64;
+    if (m[M_CPU].size < clk + 7 || m[M_MEM].size < 65540 || m[M_CIA1].size < 33 || m[M_CIA2].size < 33
+        || m[M_VIC].size < vl.size) { f_close(&f); return VSF_ERR_MISSING; }
+    uint8_t cpub[7], mem4[4], cia1b[33], cia2b[33], sidb[32], cart = 0;
+    static uint8_t vicb[VICBUF];   // static: keep it off the small core0 stack
+    if (!rd(&f, m[M_CPU].off + clk, cpub, 7) || !rd(&f, m[M_MEM].off, mem4, 4)
         || !rd(&f, m[M_CIA1].off, cia1b, 33) || !rd(&f, m[M_CIA2].off, cia2b, 33)
-        || !rd(&f, m[M_VIC].off, vicb, sizeof(vicb))) { f_close(&f); return VSF_ERR_READ; }
+        || !rd(&f, m[M_VIC].off, vicb, vl.size)) { f_close(&f); return VSF_ERR_READ; }
     bool have_sid = m[M_SID].size >= 32 && rd(&f, m[M_SID].off + m[M_SID].size - 32, sidb, 32);
-    if (m[M_CART].size && rd(&f, m[M_CART].off, &cart, 1) && cart) { f_close(&f); return VSF_ERR_CART; }
+    // old (1.x) snapshots: first C64CART byte is the cartridge count/type, 0 = none
+    if (clk == 4 && m[M_CART].size && rd(&f, m[M_CART].off, &cart, 1) && cart) { f_close(&f); return VSF_ERR_CART; }
     if (mem4[2] || mem4[3]) { f_close(&f); return VSF_ERR_CART; }   // EXROM/GAME asserted
 
     // ---- validated: reset the machine, then overwrite it ----
@@ -153,19 +160,19 @@ int vsf_load(const char *path) {
     restore_cia(2, cia2b);           // before the VIC: sets cpu.vic.bank
 
     // VIC-II
-    memcpy(cpu.vic.COLORRAM, vicb + 43, 1024);
+    memcpy(cpu.vic.COLORRAM, vicb + vl.colram, 1024);
     for (int i = 0; i < 1024; i++) cpu.vic.COLORRAM[i] &= 0x0f;
-    cpu.vic.rasterLine = (vicb[1117] | vicb[1118] << 8) % 312;
-    const uint8_t *r = vicb + 1119;
+    cpu.vic.rasterLine = (vicb[vl.raster] | vicb[vl.raster + 1] << 8) % 312;
+    const uint8_t *r = vicb + vl.regs;
     for (int i = 0; i <= 0x2E; i++) {
         if (i == 0x19 || i == 0x1E || i == 0x1F) continue;
         vic_write(i, r[i]);
     }
-    cpu.vic.R[0x1E] = vicb[1185];    // sprite-sprite collisions
-    cpu.vic.R[0x1F] = vicb[1183];    // sprite-background collisions
-    cpu.vic.R[0x19] = vicb[1193] & 0x8f;
-    cpu.vic.idle = vicb[1067] ? 1 : 0;
-    cpu.vic.vcbase = vicb[1191] | vicb[1192] << 8;
+    cpu.vic.R[0x1E] = vicb[vl.sscoll];   // sprite-sprite collisions
+    cpu.vic.R[0x1F] = vicb[vl.sbcoll];   // sprite-background collisions
+    cpu.vic.R[0x19] = vicb[vl.irq] & 0x8f;
+    cpu.vic.idle = vicb[vl.idle] ? 1 : 0;
+    cpu.vic.vcbase = (vicb[vl.vcbase] | vicb[vl.vcbase + 1] << 8) & 0x3ff;
     cpu.vic.denLatch = r[0x11] & 0x10;
     vic_adrchange();
 
@@ -174,9 +181,9 @@ int vsf_load(const char *path) {
         for (int i = 0; i < 25; i++) { sid_shadow[i] = sidb[i]; playSID.setreg(i, sidb[i]); }
 
     // CPU
-    cpu.a = cpub[4]; cpu.x = cpub[5]; cpu.y = cpub[6]; cpu.sp = cpub[7];
-    cpu.pc = cpub[8] | cpub[9] << 8;
-    cpu.cpustatus = cpub[10] | 0x20;
+    cpu.a = cpub[0]; cpu.x = cpub[1]; cpu.y = cpub[2]; cpu.sp = cpub[3];
+    cpu.pc = cpub[4] | cpub[5] << 8;
+    cpu.cpustatus = cpub[6] | 0x20;
     cpu.nmi = (cpu.cia2.R[0x0D] & 0x80) ? 1 : 0;   // NMI edge already taken
     cpu.nmiLine = 0;
     return VSF_OK;

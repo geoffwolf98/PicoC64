@@ -1406,6 +1406,19 @@ void vic_do(void) {
 
 
   if (cpu.vic.borderFlag) {
+    // PicoC64: the VIC keeps fetching and counting under the vertical border. Teensy64 skipped
+    // this, so a text row whose bad line fell in the border showed stale characters (top row
+    // of Zaxxon), and these lines gave the CPU ~40 cycles less than a real C64.
+    if (!cpu.vic.idle) {
+      if (cpu.vic.badline) {
+        for (int x = 0; x < 40; x++) {
+          cpu.vic.lineMemChr[x] = cpu.RAM[cpu.vic.videomatrix + ((vc + x) & 0x3ff)];
+          cpu.vic.lineMemCol[x] = cpu.vic.COLORRAM[(vc + x) & 0x3ff];
+        }
+        cia_clockt(40);
+      } else cpu_clock(40);
+      vc = (vc + 40) & 0x3ff;
+    } else cpu_clock(40);
 	  cpu_clock(5);
     fastFillLineNoSprites(p, pe + BORDER_RIGHT, cpu.vic.colors[0]);
     // PicoC64: border-only lines were never sent to the display, leaving stale rows
@@ -1586,7 +1599,9 @@ g-Zugriff
 #endif
 
     //Rand rechts:
-    p = &linebuffer[SCREEN_WIDTH+SCREEN_WIDTH - 9 + BORDER_LEFT]; //tft.getLineBuffer((r - FIRSTDISPLAYLINE)) + SCREEN_WIDTH - 9 + BORDER_LEFT;
+    // PicoC64: the line here is only the 320 pixel text area, so the 38-column right border is
+    // its last 9 pixels (the original pointed 40 pixels further on, so the fill was disabled)
+    p = &linebuffer[SCREEN_WIDTH + SCREEN_WIDTH - 9];
     pe = p + 9;
 
 #if 0
@@ -1597,9 +1612,9 @@ g-Zugriff
     }
 #else
     //keine Sprites im Rand
-    //while (p < pe) {
-    //  *p++ = col;
-    //}
+    while (p < pe) {
+      *p++ = col;
+    }
 #endif
 
 
@@ -1695,6 +1710,10 @@ noDisplayIncRC:
           cpu.vic.lineHasSprites = 1;
 
           uint16_t * slp = &cpu.vic.spriteLine[x]; //Sprite-Line-Pointer
+          // PicoC64: a sprite near the right edge (X up to 343, 48 pixels when expanded) ran past
+          // spriteLine[] into lineMemChr[]/lineMemCol[], corrupting the next character rows (Sanxion)
+          uint16_t * const sle = &cpu.vic.spriteLine[SPRITE_MAX_X];
+#define SPUT(col) do { if (slp < sle) { if (*slp == 0) *slp = (col); else collision |= b | (1 << ((*slp >> 8) & 0x07)); } } while (0)
           unsigned short upperByte = ( 0x80 | ( (cpu.vic.MDP & b) ? 0x40 : 0 ) | i ) << 8; //Bit7 = Sprite "da", Bit 6 = Sprite-Priorität vor Grafik/Text, Bits 3..0 = Spritenummer
 
           //Sprite in Spritezeile schreiben:
@@ -1709,8 +1728,7 @@ noDisplayIncRC:
                 spriteData = (spriteData << 1);
 
                 if (c) {
-                  if (*slp == 0) *slp = color;
-                  else collision |= b | (1 << ((*slp >> 8) & 0x07));
+                  SPUT(color);
                 }
                 slp++;
 
@@ -1724,11 +1742,9 @@ noDisplayIncRC:
                 //So wie oben, aber zwei gleiche Pixel
 
                 if (c) {
-                  if (*slp == 0) *slp = color;
-                  else collision |= b | (1 << ((*slp >> 8) & 0x07));
+                  SPUT(color);
                   slp++;
-                  if (*slp == 0) *slp = color;
-                  else collision |= b | (1 << ((*slp >> 8) & 0x07));
+                  SPUT(color);
                   slp++;
                 } else {
                   slp += 2;
@@ -1755,11 +1771,9 @@ noDisplayIncRC:
                 spriteData = (spriteData << 2);
 
                 if (c) {
-                  if (*slp == 0) *slp = colors[c];
-                  else collision |= b | (1 << ((*slp >> 8) & 0x07));
+                  SPUT(colors[c]);
                   slp++;
-                  if (*slp == 0) *slp = colors[c];
-                  else collision |= b | (1 << ((*slp >> 8) & 0x07));
+                  SPUT(colors[c]);
                   slp++;
                 } else {
                   slp += 2;
@@ -1774,17 +1788,13 @@ noDisplayIncRC:
 
                 //So wie oben, aber vier gleiche Pixel
                 if (c) {
-                  if (*slp == 0) *slp = colors[c];
-                  else collision |= b | (1 << ((*slp >> 8) & 0x07));
+                  SPUT(colors[c]);
                   slp++;
-                  if (*slp == 0) *slp = colors[c];
-                  else collision |= b | (1 << ((*slp >> 8) & 0x07));
+                  SPUT(colors[c]);
                   slp++;
-                  if (*slp == 0) *slp = colors[c];
-                  else collision |= b | (1 << ((*slp >> 8) & 0x07));
+                  SPUT(colors[c]);
                   slp++;
-                  if (*slp == 0) *slp = colors[c];
-                  else collision |= b | (1 << ((*slp >> 8) & 0x07));
+                  SPUT(colors[c]);
                   slp++;
                 } else {
                   slp += 4;
@@ -1801,6 +1811,7 @@ noDisplayIncRC:
 
     }
 
+#undef SPUT
     if (collision) {
       if (cpu.vic.MM == 0) {
         cpu.vic.R[0x19] |= 4 | ((cpu.vic.R[0x1a] & 4) << 5 );

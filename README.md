@@ -13,6 +13,7 @@ for credits and licences.
 - You can browse inside .zip files for .d64, .g64, .prg and .vsf.
 - VICE snapshots (.vsf) load from F10 > P, F10 > L > S, or the drive browsers. They are
   recognised by content, so a snapshot saved with the wrong name (e.g. .d64) still loads.
+  Snapshots from VICE 2.x and 3.x (x64 and x64sc) are supported; not ones with a cartridge.
 - F10 menu: disk images, PRG loader, joystick port, turbo, screen scale, CPU speed,
   save states, FTP server, Bluetooth gamepads, power settings and a key reference.
 - Bluetooth gamepads, Classic and BLE (tested with an Amazon Luna), and stereo SID sound.
