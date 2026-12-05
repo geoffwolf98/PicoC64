@@ -1,0 +1,65 @@
+# PicoC64
+
+A Commodore 64 emulator for the ClockworkPi PicoCalc with a Raspberry Pi Pico 2 W,
+started from the PicoCalc port of MCUME's C64 emulator. See [PICOC64.md](PICOC64.md)
+for credits and licences.
+
+## Features
+
+- Runs at 50 Hz on the 320x320 screen. Scaling options are x1, x1.2, x1.33 (fill) and x1.5.
+- Virtual 1541 drives 8 and 9 for .d64 images. Drive 9 can hold a new blank disk.
+  LOAD, SAVE, SEQ files and block commands are supported.
+- True 1541 drive emulation, ported from Frodo, for fastloaders. G64 images work too.
+- You can browse inside .zip files for .d64, .g64 and .prg.
+- F10 menu: disk images, PRG loader, joystick port, turbo, screen scale, CPU speed,
+  save states, FTP server, Bluetooth gamepads, power settings and a key reference.
+- Bluetooth gamepads, Classic and BLE (tested with an Amazon Luna), and stereo SID sound.
+- Battery level, screen and keyboard brightness, dim when idle, and power off.
+
+## Setting up the SD card
+
+```
+c64/                 games: .prg, .d64, .g64, .zip (sub-folders are fine)
+c64/roms/            the Commodore ROMs (see below)
+config_ftp.conf      optional, for FTP: ssid=  password=  ftp_user=  ftp_password=
+```
+
+**The Commodore ROMs are not included.** They are copyright Commodore, and Cloanto
+now claims the rights. Copy them from VICE (its `C64` and `DRIVES` folders) or from
+C64 Forever into `c64/roms/`:
+
+| File | Size | Needed for |
+|---|---|---|
+| `kernal-901227-03.bin` (or `kernal.bin`) | 8 KB | always |
+| `basic-901226-01.bin` (or `basic.bin`) | 8 KB | always |
+| `chargen-901225-01.bin` (or `chargen.bin`) | 4 KB | always |
+| `dos1541-325302-01+901229-05.bin` (or `1541.bin`) | 16 KB | true drive and G64 only |
+
+Launch `PicoC64.uf2` from pelrun's [uf2loader](https://github.com/pelrun/uf2loader).
+
+## Keys
+
+| Key | Action |
+|---|---|
+| F10 (Shift+F5) | Menu. Esc, F5 or F10 closes it |
+| Ctrl+F10 | Turbo |
+| F9 | Back to the uf2loader menu |
+| Ctrl+F9 | Restart the C64 |
+| Esc | RUN/STOP |
+| End | RESTORE |
+| Caps | Shift lock |
+
+The full list is in F10 > K.
+
+## Building
+
+You need the Pico SDK 2.x.
+
+```
+cd MCUME_pico2
+mkdir build && cd build
+cmake -DPICO_SDK_PATH=/path/to/pico-sdk ..
+make -j
+```
+
+The build produces `pico64.uf2`.
