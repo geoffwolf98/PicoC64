@@ -383,6 +383,17 @@ static uint32_t picocalc2scan(int c) {
     case 0x87: return 0x40;     // F7
     case 0x88: return 0x2040;   // F8
   }
+  // PicoC64: characters the shared ascii2scan table (also used for auto-typing) gets wrong or
+  // lacks, for the PicoCalc keyboard
+  switch (c) {
+    case '[': return 0x2033;    // Shift+:   (was Shift+9, a ')')
+    case ']': return 0x2034;    // Shift+;   (was Shift+0)
+    case 0x5C: return 0x49;      // pound key (PETSCII $5C)
+    case '^': return 0x4b;      // up arrow key
+    case '_': return 0x4e;      // left arrow key
+    case '~': return 0x204b;    // Shift+up arrow = pi (was the pound key, now on backslash)
+  }
+  if (c >= 'A' && c <= 'Z') return ascii2scan[c] | 0x2000;   // Shift+letter: capital or PETSCII graphic
   if (c > 0 && c < 0x80) return ascii2scan[c];
   return 0;                     // modifiers, caps, F9/F10 and anything unknown
 }
@@ -395,7 +406,26 @@ int picoCalc_LastCode(void) { return pcLast; }
 static bool pcShiftLock = false;
 int picoCalc_ShiftLock(void) { return pcShiftLock; }
 
+// PicoC64: PicoCalc Ctrl -> C64 CTRL, Alt -> C= key. They combine with the key pressed with
+// them (modifier byte of the scan code: 0x01 CTRL, 0x08 C=) and also work on their own.
+// Shift (0xA2 left, 0xA3 right) only counts on its own or with Ctrl/Alt (e.g. C=+Shift
+// switches the character set): with other keys the PicoCalc already sends the shifted
+// character, and adding C64 SHIFT to it would change it again (Shift+: is '[').
+static uint32_t pcMods = 0, pcShiftMods = 0;
+
+static void pcModsAlone(void) {
+  uint32_t m = pcMods | pcShiftMods;
+  if (m) setKey(m, true); else setKey(0, false);
+}
+
 void picoCalc_KeyEvent(int code, bool pressed) {
+  if (code == 0xA5 || code == 0xA1 || code == 0xA2 || code == 0xA3) {
+    uint32_t bit = code == 0xA5 ? 0x0100 : code == 0xA1 ? 0x0800 : code == 0xA2 ? 0x0200 : 0x2000;
+    uint32_t &m = (code == 0xA2 || code == 0xA3) ? pcShiftMods : pcMods;
+    if (pressed) m |= bit; else m &= ~bit;
+    if (pcHeld < 0) pcModsAlone();    // no other key down: the modifiers alone
+    return;
+  }
   if (code == 0xC1) {                 // Caps Lock -> C64 SHIFT LOCK (toggle)
     if (pressed) pcShiftLock = !pcShiftLock;
     return;
@@ -406,14 +436,16 @@ void picoCalc_KeyEvent(int code, bool pressed) {
   }
   if (pressed) {
     pcLast = code;
-    uint32_t sc = picocalc2scan(code);
+    int c = code;
+    if ((pcMods & 0x0100) && c >= 1 && c <= 26) c += 'a' - 1;   // Ctrl+letter sent as a control code
+    uint32_t sc = picocalc2scan(c);
     if (!sc) return;
     if (pcShiftLock && !(sc & 0xff00)) sc |= 0x2000;
-    setKey(sc, true);
+    setKey(sc | pcMods, true);
     pcHeld = code;
   } else if (code == pcHeld) {
-    setKey(0, false);
     pcHeld = -1;
+    pcModsAlone();
   }
 }
 

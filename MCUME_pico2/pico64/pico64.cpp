@@ -169,7 +169,7 @@ static void kbd_poll_core1(void) {
         if (state == 2) continue;                    // hold: key is already down
         bool pressed = (state == 1);
         last_input_ms = to_ms_since_boot(get_absolute_time());
-        if (code == 0xA5) { ctrlDown = pressed; continue; }   // Ctrl
+        if (code == 0xA5) ctrlDown = pressed;        // Ctrl: shortcuts below, and the C64 CTRL key
         if (code == 0x89 && pressed) {               // F9: pelrun uf2loader menu, Ctrl+F9: restart
             if (ctrlDown) {
                 watchdog_hw->scratch[0] = 0;
@@ -184,6 +184,7 @@ static void kbd_poll_core1(void) {
             turbo = !turbo;
             continue;
         }
+        if (code >= 0xA1 && code <= 0xA5 && inMenu) continue;   // modifiers: not for the menu
         if (inMenu) {                            // menu open: keys go to the menu
             if (pressed) menu_push(code);
             continue;
@@ -746,6 +747,8 @@ static void show_keys(void) {
         {"Ctrl+F10",         "Turbo on/off"},
         {"F9   (Shift+F4)",  "Firmware menu"},
         {"Ctrl+F9",          "Restart emulator"},
+        {"Ctrl / Alt",       "CTRL / C="},
+        {"\\ ^ _ ~",          "Pound, up, left arrow, pi"},
     };
     mclear();
     mtext(0, 0, " PicoCalc key   C64 key", YELLOW);
@@ -754,8 +757,7 @@ static void show_keys(void) {
         mtext(1, 2 + i, k[i][0], CYAN);
         mtext(18, 2 + i, k[i][1], WHITE);
     }
-    mtext(1, 17, "Joystick mode: arrows move,", GRAY);
-    mtext(1, 18, "Space or Enter fires", GRAY);
+    mtext(1, 18, "Joystick: arrows, Space/Enter fire", GRAY);
     mtext(0, 19, "Press any key for credits", GRAY);
     lcd_spi_raise_cs();
     int c = menu_wait_key();
@@ -769,7 +771,7 @@ static void show_keys(void) {
         "Teensy64 C64 core: Frank Boesing",
         "6502 core: Mike Chambers",
         "reSID: Dag Lem",
-        "True 1541 drive: Frodo 4, Christian Bauer",
+        "1541 drive, CIAs: Frodo 4, Christian Bauer",
         "BTstack: BlueKitchen GmbH",
         "cyw43 driver: George Robotics",
         "Pico SDK: Raspberry Pi Ltd",

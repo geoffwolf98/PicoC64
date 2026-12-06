@@ -51,6 +51,10 @@ Launch `PicoC64.uf2` from pelrun's [uf2loader](https://github.com/pelrun/uf2load
 | Esc | RUN/STOP |
 | End | RESTORE |
 | Caps | Shift lock |
+| Ctrl | CTRL (Ctrl+key works, e.g. Ctrl+1 to 8 for colours) |
+| Alt | C= (Commodore key) |
+| Shift+letter | Capital letter, or the PETSCII graphic in upper case mode |
+| \ ^ _ ~ | £, ↑, ←, π |
 
 The full list is in F10 > K.
 
