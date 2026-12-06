@@ -94,6 +94,9 @@ bool state_load(int slot) {
     cpu.vic.charsetPtr = dec_ptr(h.charset);
     cpu.vic.bitmapPtr = dec_ptr(h.bitmap);
     { extern uint8_t cpuport_data; cpuport_data = cpu.RAM[1]; }   // data register is not in the state
+    // interrupt timestamps are relative to this session's cycle counter
+    cpu.cia1.irq_time = cpu.cia2.irq_time = cpu.cia1.irq_clear_time = cpu.cia2.irq_clear_time = cia_abs - 1000;
+    cpu.cia1.fast = cpu.cia2.fast = 0;
     cpu.plamap_r = (rarray_t *)&PLA_READ[h.pla_index & 7];
     cpu.plamap_w = (warray_t *)&PLA_WRITE[h.pla_index & 7];
     for (int i = 0; i < 25; i++) { sid_shadow[i] = h.sid[i]; playSID.setreg(i, h.sid[i]); }

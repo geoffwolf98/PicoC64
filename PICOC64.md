@@ -25,7 +25,7 @@ PicoC64 stands on the work of many people. Thank you all.
 | [Teensy64](https://github.com/FrankBoesing/Teensy64) C64 core | Frank Bösing; 6502 core by Mike Chambers | GPL v3 or later | CPU, VIC-II, CIA, PLA and SID glue (`cpu.cpp`, `vic.cpp`, `cia1/2.cpp`, `pla.cpp`, `patches.cpp`, ...) |
 | [reSID](http://www.zimmers.net/anonftp/pub/cbm/crossplatform/emulators/resid/) | Dag Lem | GPL v2 or later | SID sound (`reSID/`) |
 | reSID adaptation for Teensy | Frank Bösing | GPL v3 or later | `reSID.cpp`, `reSID.h` |
-| [Frodo 4](https://github.com/cebix/frodo4) | Christian Bauer | GPL v2 or later | true 1541 drive: 6502, 6522 VIA and GCR code, ROM patches (`drive1541.cpp`, `d1541_emulline.h`, `d1541_via.h`) |
+| [Frodo 4](https://github.com/cebix/frodo4) | Christian Bauer | GPL v2 or later | true 1541 drive: 6502, 6522 VIA and GCR code, ROM patches (`drive1541.cpp`, `d1541_emulline.h`, `d1541_via.h`); the cycle-exact 6526 CIA core (`cia1.cpp`, `cia1.h`) and the CPU interrupt timing rules |
 | [VICE](https://vice-emu.sourceforge.io/) | The VICE Team | GPL v2 or later | reference for the virtual drive's behaviour (status messages, directory format, block commands) in `vdrive.cpp`, and the snapshot (.vsf) file and module layouts read by `vsf.cpp` |
 | [simimod](https://github.com/geoffwolf98/simimod) | geoffwolf98 | 0BSD | deflate decoder for .zip support (`zipfile.cpp`), made streaming |
 | [puff](https://github.com/madler/zlib/tree/develop/contrib/puff) | Mark Adler | zlib licence | the deflate decoder simimod's is altered from |
@@ -41,7 +41,7 @@ PicoC64 stands on the work of many people. Thank you all.
 
 The PicoC64 additions are licensed GPL v3 or later, the same as the Teensy64 core they
 extend. The new files are `vdrive.*`, `drive1541.*`, `btpad.*`, `ftpserver.*`, `radio.*`,
-`savestate.*`, `zipfile.*` and `roms.*` (the SD card ROM loader), plus the changes elsewhere. The Frodo-derived drive code is GPL v2 or
+`savestate.*`, `zipfile.*` and `roms.*` (the SD card ROM loader), plus the changes elsewhere. The Frodo-derived drive and CIA code is GPL v2 or
 later, so it can be used under GPL v3. See `MCUME_pico2/pico64/COPYING`.
 
 ## Notes

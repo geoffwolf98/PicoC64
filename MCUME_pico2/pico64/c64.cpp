@@ -40,11 +40,7 @@ static void oneRasterLine(void) {
       vic_do_simple();
     }
 
-    if (--lc == 0) {
-      lc = LINEFREQ / 10; // 10Hz
-      cia1_checkRTCAlarm();
-      cia2_checkRTCAlarm();
-    }
+    if (cpu.vic.rasterLine == 0) cia_tod_tick();   // CIA TOD clocks run from the 50 Hz frame
 
     //Switch "ExactTiming" Mode off after a while:
     if (!cpu.exactTiming) break;
@@ -218,7 +214,7 @@ uint8_t cia1PORTB(void) {
 
   uint8_t v;
 
-  v = ~cpu.cia1.R[0x03] | (cpu.cia1.R[0x00] & cpu.cia1.R[0x02]) ;
+  v = ~cpu.cia1.R[0x03] | (cpu.cia1.R[0x01] & cpu.cia1.R[0x03]);   // PicoC64: was PRA & DDRA
   int keys = emu_GetPad();
 #ifndef PICOMPUTER
   /*

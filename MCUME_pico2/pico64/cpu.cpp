@@ -2629,14 +2629,13 @@ static const uint8_t writeCycleTable[256] =
 
 void cpu_nmi() {
   cpu.nmiLine = 1;
-  printf("nmiLine=1\n");
+
 }
 void cpu_clearNmi() {
 	cpu.nmi = 0;
 }
 
 void cpu_nmi_do() {
-	if (cpu.nmi) return;
 	cpu.nmi = 1;
 	cpu.nmiLine = 0;
 	push16(cpu.pc);
@@ -2661,10 +2660,55 @@ void cia_clock(void) {
 	cia2_clock(1);
 }
 
+// PicoC64: CIA accesses happen on the last cycle of an instruction, but the CPU runs whole
+// instructions. cia_access_sync() brings both CIAs up to that cycle before a register access;
+// cia_clockt() then runs the rest of the instruction's cycles.
+static int cia_insn_done;		// cycles of the current instruction already given to the CIAs
+static bool cia_in_insn;
+uint32_t cia_abs;				// cycles given to the CIAs so far (wraps; only differences matter)
+uint32_t cia_win;
+
+static inline void cia_window(int t) {
+	cia_win = cia_abs;
+	cia1_clock(t);
+	cia2_clock(t);
+	cia_abs += t;
+}
+
+void cia_access_sync(void) {
+	if (!cia_in_insn) return;
+	int t = (int)cpu.ticks - cia_insn_done;   // CIAs are clocked before the CPU in each cycle
+	if (t > 0) {
+		cia_window(t);
+		cia_insn_done += t;
+	}
+}
+
 void cia_clockt(int ticks) {
-	cia1_clock(ticks);
-	cia2_clock(ticks);
+	int t = ticks - cia_insn_done;
+	cia_insn_done = 0;
+	if (t > 0) cia_window(t);
 	if (drive1541_on) drive1541_run(ticks);
+}
+
+// Interrupt recognition as on the 6510 (after Frodo 4's cycle-exact CPU): the lines are
+// sampled on an instruction's last cycle (cycle 2 for branches) and must have been active
+// for at least one cycle before that; CLI/SEI/PLP sample with the old I flag; an IRQ line
+// cleared by an ICR read on the sampling cycle still counts.
+static uint32_t int_check_time;		// cia_abs numbering of the last sampling cycle
+static bool int_check_i;			// I flag that sampling used
+
+static inline bool time_le(uint32_t a, uint32_t b) { return (int32_t)(a - b) <= 0; }
+
+// An NMI raised by cycle 4 of a BRK or IRQ sequence takes it over: the NMI vector is used.
+static inline void nmi_hijack(uint32_t start) {
+	int t = (int)(start + 4 - cia_abs);		// clock the CIAs up to cycle 4 of the sequence
+	if (t > 0) { cia_window(t); cia_insn_done += t; }
+	if ((cpu.cia2.irq_edge && time_le(cpu.cia2.irq_time, start + 4)) || cpu.nmiLine) {
+		cpu.cia2.irq_edge = 0;
+		cpu.nmiLine = 0;
+		cpu.pc = read6502(0xFFFA) | (read6502(0xFFFB) << 8);
+	}
 }
 
 void cpu_clock(int cycles) {
@@ -2679,22 +2723,48 @@ static int writeCycles = 0;
 
 			//NMI
 
-			if (!cpu.nmi && ((cpu.cia2.R[0x0D] & 0x80) | cpu.nmiLine)) {
+			{
+			uint32_t start = cia_abs;
+			uint32_t seen = int_check_time - 1;		// last cycle a line change counts for
+
+			// NMI is edge triggered: a CIA2 NMI edge (kept even if $DD0D is read at once) or a
+			// RESTORE key press (nmiLine pulse)
+			if (cpu.nmiLine || (cpu.cia2.irq_edge && time_le(cpu.cia2.irq_time, seen))) {
+				cpu.cia2.irq_edge = 0;
 				cpu_nmi_do();
+				int_check_time = start; int_check_i = true;	// no polling at its end
 				goto noOpcode;
 			}
 
-		    if (!(cpu.cpustatus & FLAG_INTERRUPT)) {
-				if (((cpu.vic.R[0x19] | cpu.cia1.R[0x0D]) & 0x80)) {
+			if (!int_check_i) {
+				bool cia = cpu.cia1.irq_line ? time_le(cpu.cia1.irq_time, seen)
+				         : (time_le(seen, cpu.cia1.irq_clear_time) && time_le(cpu.cia1.irq_time, seen)
+				            && time_le(cpu.cia1.irq_time, cpu.cia1.irq_clear_time));
+				if ((cpu.vic.R[0x19] & 0x80) || cia) {
 					cpu_irq();
+					nmi_hijack(start);
+					int_check_time = start; int_check_i = true;	// no polling at its end
 					goto noOpcode;
 				}
 			}
 
 			cpu.cpustatus |= FLAG_CONSTANT;
+			uint8_t i_before = cpu.cpustatus & FLAG_INTERRUPT;
 			opcode = read6502(cpu.pc++);
+			cia_in_insn = true;
 			opcodetable[opcode]();
+			cia_in_insn = false;
 			writeCycles = writeCycleTable[opcode];
+			// sampling cycle: the last cycle; a branch taken without crossing a page samples
+			// on its operand cycle (2), so an IRQ in its 3rd cycle waits one instruction
+			int_check_time = start + (((opcode & 0x1f) == 0x10 && cpu.ticks == 3) ? 2 : cpu.ticks);
+			int_check_i = (opcode == 0x58 || opcode == 0x78 || opcode == 0x28) ? i_before
+			            : (cpu.cpustatus & FLAG_INTERRUPT);
+			if (opcode == 0x00) {				// BRK: NMI hijack, no polling at its end
+				nmi_hijack(start);
+				int_check_time = start; int_check_i = true;
+			}
+			}
 noOpcode:
 
 			cia_clockt(cpu.ticks);

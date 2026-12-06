@@ -78,28 +78,41 @@ static bool rd(FIL *f, uint32_t off, void *b, UINT len) {
     return f_lseek(f, off) == FR_OK && f_read(f, b, len, &n) == FR_OK && n == len;
 }
 
+static void restore_timer(tciatimer &t, uint8_t cr, bool phi2_input) {
+    // steady-state delay lines for a timer that was running (or stopped) at snapshot time
+    t.idle = 1; t.count_delay = t.load_delay = t.oneshot_delay = 0;
+    if ((cr & 1) && phi2_input) {
+        t.idle = 0; t.count_delay = 0xff;
+        t.oneshot_delay = (cr & 8) ? 0xff : 0;
+    }
+}
+
 static void restore_cia(int which, const uint8_t *d) {
     tcia &c = which == 1 ? cpu.cia1 : cpu.cia2;
-    void (*w)(uint32_t, uint8_t) = which == 1 ? cia1_write : cia2_write;
-    c.R[2] = d[2]; c.R[3] = d[3];                // DDRs first
-    if (which == 2) cia2_write(0, d[0]);         // sets VIC bank + IEC lines
-    else c.R[0] = d[0];
-    c.R[1] = d[1];
-    c.R16[0x04 / 2] = d[4] | d[5] << 8;          // timer A counter
-    c.R16[0x06 / 2] = d[6] | d[7] << 8;          // timer B counter
-    c.W16[0x04 / 2] = d[16] | d[17] << 8;        // timer A latch
-    c.W16[0x06 / 2] = d[18] | d[19] << 8;        // timer B latch
-    c.R[0x0C] = d[12];
-    // TOD: with CRB bit 7 clear, writes set the clock (hours stop it, tenths restart it)
-    c.R[0x0F] = 0;
-    w(0x0B, d[11]); w(0x0A, d[10]); w(0x09, d[9]); w(0x08, d[8]);
-    c.R[0x0F] = 0x80;                            // alarm: todalarm[0..3] = ten, sec, min, hr
-    w(0x0B, d[26]); w(0x0A, d[25]); w(0x09, d[24]); w(0x08, d[23]);
-    c.TODfrozen = 0;
-    c.W[0x0D] = d[13] & 0x1f;                    // interrupt mask
-    c.R[0x0D] = d[20] & 0x9f;                    // pending flags (bit 7 = IRQ asserted)
-    c.R[0x0E] = d[14] & ~0x10;
-    c.R[0x0F] = d[15] & ~0x10;
+    cia_reset(c, which);
+    c.R[0] = d[0]; c.R[1] = d[1]; c.R[2] = d[2]; c.R[3] = d[3];
+    c.ta.counter = d[4] | d[5] << 8;
+    c.tb.counter = d[6] | d[7] << 8;
+    c.tod_10ths = d[8] & 0x0f; c.tod_sec = d[9] & 0x7f; c.tod_min = d[10] & 0x7f; c.tod_hr = d[11] & 0x9f;
+    c.sdr = d[12];
+    c.int_mask = d[13] & 0x1f;
+    c.cra = d[14] & ~0x10;
+    c.crb = d[15] & ~0x10;
+    c.ta.latch = d[16] | d[17] << 8;
+    c.tb.latch = d[18] | d[19] << 8;
+    c.icr = d[20] & 0x9f;
+    c.alm_10ths = d[23] & 0x0f; c.alm_sec = d[24] & 0x7f; c.alm_min = d[25] & 0x7f; c.alm_hr = d[26] & 0x9f;
+    c.tod_latched = d[28] & 1;
+    c.tod_halted = (d[28] & 2) ? 1 : 0;
+    c.ltc_10ths = d[29]; c.ltc_sec = d[30]; c.ltc_min = d[31]; c.ltc_hr = d[32];
+    restore_timer(c.ta, c.cra, (c.cra & 0x20) == 0);
+    restore_timer(c.tb, c.crb, (c.crb & 0x60) == 0);
+    c.irq_time = c.irq_clear_time = cia_abs - 1000;  // long ago, in this session's cycle count
+    if ((c.icr & 0x80) && (c.icr & c.int_mask)) {   // interrupt asserted
+        c.set_ir_delay = c.irq_delay = 0xff;
+        c.irq_line = 1;
+    }
+    if (which == 2) cia2_write(2, c.R[2]);         // VIC bank and IEC lines
 }
 
 int vsf_load(const char *path) {
@@ -184,7 +197,7 @@ int vsf_load(const char *path) {
     cpu.a = cpub[0]; cpu.x = cpub[1]; cpu.y = cpub[2]; cpu.sp = cpub[3];
     cpu.pc = cpub[4] | cpub[5] << 8;
     cpu.cpustatus = cpub[6] | 0x20;
-    cpu.nmi = (cpu.cia2.R[0x0D] & 0x80) ? 1 : 0;   // NMI edge already taken
+    cpu.cia2.irq_edge = 0;                          // an active NMI was already taken
     cpu.nmiLine = 0;
     return VSF_OK;
 }

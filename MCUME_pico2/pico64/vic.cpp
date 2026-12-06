@@ -72,8 +72,12 @@
 
 typedef uint16_t tpixel;
 
-#define MAXCYCLESSPRITES0_2       3
-#define MAXCYCLESSPRITES3_7       5
+// PicoC64: cycle budget of a PAL line as on the VIC-II (63 cycles): sprite 3-7 DMA zone (10),
+// 4 cycles, 40 c-access cycles (stolen on a bad line, plus 3 cycles of BA before them),
+// 3 cycles, sprite 0-2 DMA zone (6). Teensy64's budget added up to 68 cycles on visible
+// lines and 60 elsewhere, so the CPU and the CIA timers ran ~8% fast against the raster.
+#define MAXCYCLESSPRITES0_2       6
+#define MAXCYCLESSPRITES3_7       10
 #define MAXCYCLESSPRITES    (MAXCYCLESSPRITES0_2 + MAXCYCLESSPRITES3_7)
 
 
@@ -93,13 +97,12 @@ void fastFillLineNoSprites(tpixel * p, const tpixel * pe, const uint16_t col);
 
 #define SPRITENUM(data) (1 << ((data >> 8) & 0x07))
 #define CHARSETPTR() cpu.vic.charsetPtr = cpu.vic.charsetPtrBase + cpu.vic.rc;
-#define CYCLES(x) {if (cpu.vic.badline) {cia_clockt(x);} else {cpu_clock(x);} }
+#define CYCLES(x) {if (!cpu.vic.badline) {cpu_clock(x);} }	// bad line: stolen, run after the line
 
 #define BADLINE(x) {if (cpu.vic.badline) { \
       cpu.vic.lineMemChr[x] = cpu.RAM[cpu.vic.videomatrix + vc + x]; \
 	  cpu.vic.lineMemCol[x] = cpu.vic.COLORRAM[vc + x]; \
-	  cia1_clock(1); \
-	  cia2_clock(1); \
+	  /* PicoC64: the 40 stolen cycles are run in one go after the line (vic_do) */ \
     } else { \
       cpu_clock(1); \
     } \
@@ -359,13 +362,13 @@ void mode1 (tpixel *p, const tpixel *pe, uint16_t *spl, const uint16_t vc) {
 			pixel = sprite & 0x0f; //Hintergrundgrafik
             if (sprite & 0x4000) {  // MDP = 1
 
-              if (chr & 0x80) {  //Vordergrundpixel ist gesetzt
+              if (c & 0x02) {  //Vordergrundpixel ist gesetzt (PicoC64: was the next pair)
                 cpu.vic.fgcollision |= spritenum;
                 pixel = colors[c];
               }
 
             } else {          // MDP = 0
-              if (chr & 0x80) cpu.vic.fgcollision |= spritenum; //Vordergrundpixel ist gesetzt
+              if (c & 0x02) cpu.vic.fgcollision |= spritenum; //Vordergrundpixel ist gesetzt
             }
 
           } else { // Kein Sprite
@@ -383,12 +386,12 @@ void mode1 (tpixel *p, const tpixel *pe, uint16_t *spl, const uint16_t vc) {
 			pixel =  sprite & 0x0f; //Hintergrundgrafik
             if (sprite & 0x4000) {  // MDP = 1
 
-              if (chr & 0x80) { //Vordergrundpixel ist gesetzt
+              if (c & 0x02) { //Vordergrundpixel ist gesetzt
                 cpu.vic.fgcollision |= spritenum;
                 pixel = colors[c];
               }
             } else {          // MDP = 0
-              if (chr & 0x80) cpu.vic.fgcollision |= spritenum; //Vordergrundpixel ist gesetzt
+              if (c & 0x02) cpu.vic.fgcollision |= spritenum; //Vordergrundpixel ist gesetzt
             }
           } else { // Kein Sprite
             pixel = colors[c];
@@ -547,7 +550,8 @@ void mode2 (tpixel *p, const tpixel *pe, uint16_t *spl, const uint16_t vc) {
 
         int sprite = *spl++;
 
-        chr = chr << 1;
+        // PicoC64: the bit is tested before shifting (it was shifted first, so lines with
+        // sprites were drawn one pixel off), and "0" pixels use the cell colour, not $D021
         if (sprite) {     // Sprite: Ja
           /*
              Sprite-Prioritäten (Anzeige)
@@ -571,8 +575,9 @@ void mode2 (tpixel *p, const tpixel *pe, uint16_t *spl, const uint16_t vc) {
           }
 
         } else {            // Kein Sprite
-          pixel = (chr & 0x80) ? fgcol :cpu.vic.B0C;
+          pixel = (chr & 0x80) ? fgcol : bgcol;
         }
+        chr = chr << 1;
 
         *p++ = cpu.vic.palette[pixel];
 
@@ -983,7 +988,7 @@ void mode5 (tpixel *p, const tpixel *pe, uint16_t *spl, const uint16_t vc) {
         for (unsigned i = 0; i < 4; i++) {
           if (p >= pe) break;
 
-          chr = chr << 2;
+          int cc = (chr >> 6) & 0x03; chr = chr << 2;   // PicoC64: test this pair, not the next
 
           int sprite = *spl;
 		  *spl++ = 0;
@@ -993,12 +998,12 @@ void mode5 (tpixel *p, const tpixel *pe, uint16_t *spl, const uint16_t vc) {
             pixel = sprite & 0x0f; //Hintergrundgrafik
             if (sprite & 0x4000) {  // MDP = 1
 
-              if (chr & 0x80) {  //Vordergrundpixel ist gesetzt
+              if (cc & 0x02) {  //Vordergrundpixel ist gesetzt
                 cpu.vic.fgcollision |= spritenum;
                 pixel = 0;
               }
             } else {          // MDP = 0
-              if (chr & 0x80) cpu.vic.fgcollision |= spritenum; //Vordergrundpixel ist gesetzt
+              if (cc & 0x02) cpu.vic.fgcollision |= spritenum; //Vordergrundpixel ist gesetzt
             }
 
           } else { // Kein Sprite
@@ -1015,12 +1020,12 @@ void mode5 (tpixel *p, const tpixel *pe, uint16_t *spl, const uint16_t vc) {
             int spritenum = SPRITENUM(sprite);
             pixel = sprite & 0x0f; //Hintergrundgrafik
             if (sprite & 0x4000) {  // MDP = 1
-              if (chr & 0x80) { //Vordergrundpixel ist gesetzt
+              if (cc & 0x02) { //Vordergrundpixel ist gesetzt
                 cpu.vic.fgcollision |= spritenum;
                 pixel = 0;
               }
             } else {          // MDP = 0
-              if (chr & 0x80) cpu.vic.fgcollision |= spritenum; //Vordergrundpixel ist gesetzt
+              if (cc & 0x02) cpu.vic.fgcollision |= spritenum; //Vordergrundpixel ist gesetzt
             }
           } else { // Kein Sprite
             pixel = 0;
@@ -1191,7 +1196,7 @@ void mode7 (tpixel *p, const tpixel *pe, uint16_t *spl, const uint16_t vc) {
       for (unsigned i = 0; i < 4; i++) {
         if (p >= pe) break;
 
-        chr = chr << 2;
+        int cc = (chr >> 6) & 0x03; chr = chr << 2;   // PicoC64: test this pair, not the next
 
         int sprite = *spl;
 		*spl++ = 0;
@@ -1201,12 +1206,12 @@ void mode7 (tpixel *p, const tpixel *pe, uint16_t *spl, const uint16_t vc) {
           pixel = sprite & 0x0f;//Hintergrundgrafik
           if (sprite & 0x4000) {  // MDP = 1
 
-            if (chr & 0x80) {  //Vordergrundpixel ist gesetzt
+            if (cc & 0x02) {  //Vordergrundpixel ist gesetzt
               cpu.vic.fgcollision |= spritenum;
               pixel = 0;
             }
           } else {          // MDP = 0
-            if (chr & 0x80) cpu.vic.fgcollision |= spritenum; //Vordergundpixel ist gesetzt
+            if (cc & 0x02) cpu.vic.fgcollision |= spritenum; //Vordergundpixel ist gesetzt
           }
         } else { // Kein Sprite
           pixel = 0;
@@ -1223,12 +1228,12 @@ void mode7 (tpixel *p, const tpixel *pe, uint16_t *spl, const uint16_t vc) {
           pixel = sprite & 0x0f;//Hintergrundgrafik
           if (sprite & 0x4000) {  // MDP = 1
 
-            if (chr & 0x80) {  //Vordergrundpixel ist gesetzt
+            if (cc & 0x02) {  //Vordergrundpixel ist gesetzt
               cpu.vic.fgcollision |= spritenum;
               pixel = 0;
             }
           } else {          // MDP = 0
-            if (chr & 0x80) cpu.vic.fgcollision |= spritenum; //Vordergundpixel ist gesetzt
+            if (cc & 0x02) cpu.vic.fgcollision |= spritenum; //Vordergundpixel ist gesetzt
           }
         } else { // Kein Sprite
           pixel = 0;
@@ -1278,6 +1283,8 @@ const modes_t modes[8] = {mode0, mode1, mode2, mode3, mode4, mode5, mode6, mode7
 
 
 static tpixel linebuffer[SCREEN_WIDTH*3];
+
+static uint8_t spr_active, spr_row[8], spr_expff[8];   // PicoC64: sprite display state
 
 void vic_do(void) {
 
@@ -1359,14 +1366,15 @@ void vic_do(void) {
   /*****************************************************************************************************/
 #if 1
   {
-    int t = MAXCYCLESSPRITES3_7 - cpu.vic.spriteCycles3_7;
+    int s = cpu.vic.spriteCycles3_7 > MAXCYCLESSPRITES3_7 ? MAXCYCLESSPRITES3_7 : cpu.vic.spriteCycles3_7;
+    int t = MAXCYCLESSPRITES3_7 - s;
     if (t > 0) cpu_clock(t);
-    if (cpu.vic.spriteCycles3_7 > 0) cia_clockt(cpu.vic.spriteCycles3_7);
+    if (s > 0) cia_clockt(s);
   }
 #endif
 
-   //HBlank:
-   cpu_clock(10);
+   // cycles 11-14: on a bad line the last 3 are already stolen (BA)
+   if (cpu.vic.badline) { cpu_clock(1); cia_clockt(3); } else cpu_clock(4);
 
 #ifdef ADDITIONALCYCLES
   cpu_clock(ADDITIONALCYCLES);
@@ -1390,10 +1398,7 @@ void vic_do(void) {
   }
 
   if (r < FIRSTDISPLAYLINE || r > LASTDISPLAYLINE ) {
-    if (r == 0)
-      cpu_clock(CYCLESPERRASTERLINE - 10 - 2 - MAXCYCLESSPRITES - 1); // (minus hblank l + r)
-    else
-      cpu_clock(CYCLESPERRASTERLINE - 10 - 2 - MAXCYCLESSPRITES  );
+    cpu_clock(40 + 3);
     goto noDisplayIncRC;
   }
 
@@ -1402,25 +1407,24 @@ void vic_do(void) {
   pe = p + SCREEN_WIDTH;
   //Left Screenborder: Cycle 10
   spl = &cpu.vic.spriteLine[24];
-  cpu_clock(6);
 
 
   if (cpu.vic.borderFlag) {
     // PicoC64: the VIC keeps fetching and counting under the vertical border. Teensy64 skipped
     // this, so a text row whose bad line fell in the border showed stale characters (top row
-    // of Zaxxon), and these lines gave the CPU ~40 cycles less than a real C64.
+    // of Zaxxon). The 40 c-access cycles are given by fastFillLineNoSprites (1 per 8 pixels).
     if (!cpu.vic.idle) {
       if (cpu.vic.badline) {
         for (int x = 0; x < 40; x++) {
           cpu.vic.lineMemChr[x] = cpu.RAM[cpu.vic.videomatrix + ((vc + x) & 0x3ff)];
           cpu.vic.lineMemCol[x] = cpu.vic.COLORRAM[(vc + x) & 0x3ff];
         }
-        cia_clockt(40);
-      } else cpu_clock(40);
+      }
       vc = (vc + 40) & 0x3ff;
-    } else cpu_clock(40);
-	  cpu_clock(5);
+    }
+	  cpu_clock(3);
     fastFillLineNoSprites(p, pe + BORDER_RIGHT, cpu.vic.colors[0]);
+    if (cpu.vic.badline) cia_clockt(40);	// cycles stolen for the c-accesses
     // PicoC64: border-only lines were never sent to the display, leaving stale rows
     if (((r - FIRSTDISPLAYLINE) < 240) && ((r - FIRSTDISPLAYLINE) >= 0))
       emu_DrawLine16(&linebuffer[SCREEN_WIDTH], SCREEN_WIDTH, SCREEN_HEIGHT, (r - FIRSTDISPLAYLINE));
@@ -1442,7 +1446,6 @@ void vic_do(void) {
     uint16_t col = cpu.vic.colors[0];
 
     if (!cpu.vic.CSEL) {
-      cpu_clock(1);
       uint16_t sprite;
       for (int i = 0; i < xscroll; i++) {
         SPRITEORFIXEDCOLOR();
@@ -1476,6 +1479,7 @@ void vic_do(void) {
 #endif
 
     modes[mode](p, pe, spl, vc);
+    if (cpu.vic.badline) cia_clockt(40);	// cycles stolen for the c-accesses
     vc = (vc + 40) & 0x3ff;
 
   } else {
@@ -1575,7 +1579,6 @@ g-Zugriff
   /*****************************************************************************************************/
 
   if (!cpu.vic.CSEL) {
-    cpu_clock(1);
     uint16_t col = cpu.vic.colors[0];
     p = &linebuffer[SCREEN_WIDTH+0]; // tft.getLineBuffer((r - FIRSTDISPLAYLINE));
 #if 0
@@ -1629,7 +1632,7 @@ if ( ( (r - FIRSTDISPLAYLINE) < 240 ) && ( (r - FIRSTDISPLAYLINE) >= 0 ) )
 
 
 //Rechter Rand nach CSEL, im Textbereich
-cpu_clock(5);
+cpu_clock(3);
 
 
 noDisplayIncRC:
@@ -1663,6 +1666,7 @@ noDisplayIncRC:
   }
 
   uint32_t spriteYCheck = cpu.vic.R[0x15]; //Sprite enabled Register
+  spr_active &= spriteYCheck;
 
   if (spriteYCheck) {
 
@@ -1677,12 +1681,20 @@ noDisplayIncRC:
 
       if (spriteYCheck & b )  {
         spriteYCheck &= ~b;
-        short y = cpu.vic.R[i * 2 + 1];
+        // PicoC64: per-sprite display state as on the VIC-II. A sprite starts when its Y equals
+        // the low 8 bits of the raster line and then shows all 21 rows, even if Y is changed in
+        // the meantime (sprite multiplexers reuse a sprite this way). Teensy64 re-tested
+        // "r within Y..Y+21" on every line, so a multiplexed sprite vanished after one line.
+        if (!(spr_active & b) && cpu.vic.R[i * 2 + 1] == (uint8_t)r) {
+          spr_active |= b; spr_row[i] = 0; spr_expff[i] = 0;
+        }
 
-        if ( (r >= y ) && //y-Position > Sprite-y ?
-             (((r < y + 21) && (~R17 & b )) || // ohne y-expansion
-              ((r < y + 2 * 21 ) && (R17 & b ))) ) //mit y-expansion
+        if (spr_active & b)
         {
+          unsigned short lineOfSprite = spr_row[i];
+          if (!(R17 & b) || (spr_expff[i] ^= 1) == 0) {   // Y-expanded: each row shows twice
+            if (++spr_row[i] >= 21) spr_active &= ~b;
+          }
 
           //Sprite Cycles
           if (i < 3) {
@@ -1701,8 +1713,6 @@ noDisplayIncRC:
           uint16_t x =  (((cpu.vic.R[0x10] >> i) & 1) << 8) | cpu.vic.R[i * 2];
           if (x >= SPRITE_MAX_X) continue;
 
-          unsigned short lineOfSprite = r - y;
-          if (R17 & b) lineOfSprite = lineOfSprite / 2; // Y-Expansion
           unsigned short spriteadr = cpu.vic.bank | cpu.RAM[cpu.vic.videomatrix + (1024 - 8) + i] << 6 | (lineOfSprite * 3);
           unsigned spriteData = ((unsigned)cpu.RAM[ spriteadr ] << 16) | ((unsigned)cpu.RAM[ spriteadr + 1 ] << 8) | ((unsigned)cpu.RAM[ spriteadr + 2 ]);
 
@@ -1821,20 +1831,12 @@ noDisplayIncRC:
 
   }
   /*****************************************************************************************************/
-#if 0
   {
-    int t = MAXCYCLESSPRITES0_2 - cpu.vic.spriteCycles0_2;
+    int s = cpu.vic.spriteCycles0_2 > MAXCYCLESSPRITES0_2 ? MAXCYCLESSPRITES0_2 : cpu.vic.spriteCycles0_2;
+    int t = MAXCYCLESSPRITES0_2 - s;
     if (t > 0) cpu_clock(t);
-    if (cpu.vic.spriteCycles0_2 > 0) cia_clockt(cpu.vic.spriteCycles0_2);
+    if (s > 0) cia_clockt(s);
   }
-#endif
-
-   //HBlank:
-#if PAL
-   cpu_clock(2);
-#else
-   cpu_clock(3);
-#endif
 
 
 #if 0
