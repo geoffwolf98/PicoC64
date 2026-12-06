@@ -4,6 +4,7 @@
 // Processor-level 1541 emulation for drive 8 (adapted from Frodo 4)
 void drive1541_enable(bool on);
 bool drive1541_enabled(void);
+void drive1541_rom_reloaded(void);
 void drive1541_reset(void);
 void drive1541_disk_changed(void);      // drive 8 image mounted/ejected
 void drive1541_run(int cycles);         // advance drive by C64 cycles (only call when drive1541_on)

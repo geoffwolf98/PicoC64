@@ -27,6 +27,7 @@ extern "C" {
 #include "btpad.h"
 #include "savestate.h"
 #include "vsf.h"
+#include "cart.h"
 #include "cpu.h"
 extern "C" {
 #include "ff.h"
@@ -630,6 +631,7 @@ static bool ask_yes(const char *a, const char *b) {
 static int offer_vsf(const char *path, bool ask) {
     if (!vsf_is_snapshot(path)) return -1;
     if (ask && !ask_yes("This is a VICE snapshot.", "Load it now?")) return 0;
+    cart_eject(false);                     // snapshots with a cartridge are refused anyway
     int e = vsf_load(path);
     if (e == VSF_OK) return 1;
     show_message("Snapshot not loaded:", vsf_error(e));
@@ -991,7 +993,8 @@ static void run_menu(void) {
         mtext(0, 0, " PicoC64 " PICOC64_VERSION " menu", YELLOW);
         mtext(20, 0, "Esc/F5/F10 = back", GRAY);
         int r = 2;
-        mtext(1, r++, "P  Load PRG from c64/ and run");
+        if (cart_mode) { snprintf(l, sizeof(l), "P  Load file [cart: %.18s]", cart_name()); mtext(1, r++, l); }
+        else mtext(1, r++, "P  Load PRG, cartridge or snapshot");
         snprintf(l, sizeof(l), "8  Drive 8: %-16.16s %s", vdrive_mounted(8) ? basename_of(vdrive_path(8)) : "(folder c64/)",
                  vdrive_mounted(8) ? (vdrive_readonly(8) ? "RO" : "RW") : "");
         mtext(1, r++, l);
@@ -1029,11 +1032,19 @@ static void run_menu(void) {
         case 'p': {
             static char prgdir[128] = "";
             char path[160];
-            int k = browse(" Load PRG or snapshot", ".PRG|.VSF|.ZIP", nullptr, 0, prgdir, path, sizeof(path));
-            if (k == 0) {
+            const char *ex[] = {"<Eject cartridge>"};
+            int nx = cart_mode ? 1 : 0;
+            int k = browse(" Load PRG, cartridge or snapshot", ".PRG|.CRT|.VSF|.ZIP", ex, nx, prgdir, path, sizeof(path));
+            if (k == 0 && nx) { cart_eject(true); done = true; }
+            else if (k == nx) {
                 int v = offer_vsf(path, false);
                 if (v == 1) done = true;
                 else if (v == 0) {}
+                else if (cart_is_crt(path)) {
+                    int e = cart_insert(path);
+                    if (e == CART_OK) done = true;
+                    else show_message("Cartridge not loaded:", cart_error(e));
+                }
                 else if (load_prg_and_run(path)) done = true;
                 else show_message("Could not load", basename_of(path));
             }
@@ -1089,6 +1100,7 @@ static void run_menu(void) {
             done = true;
             break;
         case 'd':
+            if (cart_mode) { show_message("True drive is off while a", "cartridge is in (P to eject)"); break; }
             if (!d1541_rom_loaded) { show_message("True drive needs the 1541 ROM:", "c64/roms/1541.bin"); break; }
             drive1541_enable(!drive1541_enabled()); cfg_save(); break;
         case 'k': show_keys(); break;

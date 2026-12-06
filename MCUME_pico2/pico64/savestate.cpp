@@ -11,6 +11,7 @@
 // Foundation, either version 3 of the License, or (at your option) any later
 // version. It is distributed WITHOUT ANY WARRANTY; see the file COPYING.
 // Credits for the code PicoC64 builds on: PICOC64.md in the repository root.
+#include "cart.h"
 #include <string.h>
 #include <stddef.h>
 #include <stdio.h>
@@ -99,6 +100,7 @@ bool state_load(int slot) {
     cpu.cia1.fast = cpu.cia2.fast = 0;
     cpu.plamap_r = (rarray_t *)&PLA_READ[h.pla_index & 7];
     cpu.plamap_w = (warray_t *)&PLA_WRITE[h.pla_index & 7];
+    if (cart_mode) pla_cart_changed();       // the cartridge in now, mapped by the port bits
     for (int i = 0; i < 25; i++) { sid_shadow[i] = h.sid[i]; playSID.setreg(i, h.sid[i]); }
     return true;
 }

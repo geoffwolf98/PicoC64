@@ -42,6 +42,15 @@ static bool load_one(const char *const *names, uint8_t *dst, UINT size) {
     return false;
 }
 
+static const char *const dos_names[] = { "1541.bin", "dos1541-325302-01+901229-05.bin", "1541-II.bin",
+                                         "dos1541ii-251968-03.bin", "1541.rom", nullptr };
+
+// PicoC64: read the 1541 ROM again (a cartridge had the buffer)
+bool roms_reload_1541(void) {
+    d1541_rom_loaded = load_one(dos_names, d1541_rom, 16384);
+    return d1541_rom_loaded;
+}
+
 int roms_load(void) {
     static const char *const kernal[] = { "kernal.bin", "kernal-901227-03.bin", "kernal.901227-03.bin",
                                           "kernal-901227-02.bin", "KERNAL.ROM", nullptr };
@@ -49,13 +58,11 @@ int roms_load(void) {
                                          "BASIC.ROM", nullptr };
     static const char *const chargen[] = { "chargen.bin", "chargen-901225-01.bin", "characters.901225-01.bin",
                                            "char.bin", "CHAR.ROM", nullptr };
-    static const char *const dos[] = { "1541.bin", "dos1541-325302-01+901229-05.bin", "1541-II.bin",
-                                       "dos1541ii-251968-03.bin", "1541.rom", nullptr };
     int missing = 0;
     if (!load_one(kernal, kernal_ram, 8192)) missing |= ROM_KERNAL;
     if (!load_one(basic, rom_basic, 8192)) missing |= ROM_BASIC;
     if (!load_one(chargen, rom_characters, 4096)) missing |= ROM_CHARGEN;
-    d1541_rom_loaded = load_one(dos, d1541_rom, 16384);
+    d1541_rom_loaded = load_one(dos_names, d1541_rom, 16384);
     if (!d1541_rom_loaded) missing |= ROM_1541;
     return missing;
 }

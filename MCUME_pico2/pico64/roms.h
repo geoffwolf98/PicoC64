@@ -8,6 +8,7 @@
 extern unsigned char rom_basic[8192];
 extern unsigned char rom_characters[4096];
 extern bool d1541_rom_loaded;
+bool roms_reload_1541(void);
 
 enum { ROM_KERNAL = 1, ROM_BASIC = 2, ROM_CHARGEN = 4, ROM_1541 = 8 };
 int roms_load(void);      // returns the ROM_ bits of the files not found

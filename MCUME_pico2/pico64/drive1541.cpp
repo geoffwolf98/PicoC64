@@ -670,8 +670,7 @@ uint32_t drive1541_icount = 0;
 
 static void patch(uint16_t off, const uint8_t *p, unsigned n) { memcpy(d_rom + off, p, n); }
 
-static bool d_init(void) {
-    if (d_cpu) return true;
+static void d_patch(void) {
     d_rom = d1541_rom;                  // in .data (RAM), patched in place
     static const uint8_t p_nop[]  = { 0xea, 0xea };
     static const uint8_t p_idle[] = { 0xf2, 0x00 };
@@ -684,6 +683,15 @@ static bool d_init(void) {
     patch(0x2ab1, f1, 4); patch(0x2ad1, f2, 3); patch(0x2b00, f3, 3); patch(0x2af2, f4, 4);
     patch(0x2ae4, p_nop, 2); patch(0x2ae8, p_nop, 2);
     patch(0x2c9b, p_idle, 2); patch(0x3594, p_wr, 5); patch(0x3b0c, p_fmt, 2);
+}
+
+// PicoC64: a cartridge borrows d1541_rom (cart.cpp); when the 1541 ROM is read back in from the
+// SD card it needs the same patches again
+void drive1541_rom_reloaded(void) { if (d_cpu) d_patch(); }
+
+static bool d_init(void) {
+    if (d_cpu) return true;
+    d_patch();
     d_gcr = &d_gcr_obj;
     d_gcr->ram = d_ram;
     memset(d_ram, 0, sizeof(d_ram));

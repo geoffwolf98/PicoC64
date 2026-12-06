@@ -10,11 +10,15 @@ for credits and licences.
 - Virtual 1541 drives 8 and 9 for .d64 images. Drive 9 can hold a new blank disk.
   LOAD, SAVE, SEQ files and block commands are supported.
 - True 1541 drive emulation, ported from Frodo, for fastloaders. G64 images work too.
-- You can browse inside .zip files for .d64, .g64, .prg and .vsf.
+- Cartridges (.crt) from F10 > P: plain 8K, 16K and Ultimax cartridges (type 0), e.g.
+  International Soccer. F10 > P > Eject cartridge takes it out. While a cartridge is in, the
+  true drive is off (its ROM buffer holds the cartridge); the virtual drives still work.
+  Bank-switched types (Ocean, Magic Desk, EasyFlash) are not supported yet.
+- You can browse inside .zip files for .d64, .g64, .prg, .crt and .vsf.
 - VICE snapshots (.vsf) load from F10 > P, F10 > L > S, or the drive browsers. They are
   recognised by content, so a snapshot saved with the wrong name (e.g. .d64) still loads.
   Snapshots from VICE 2.x and 3.x (x64 and x64sc) are supported; not ones with a cartridge.
-- F10 menu: disk images, PRG loader, joystick port, turbo, screen scale, CPU speed,
+- F10 menu: disk images, PRG and cartridge loader, joystick port, turbo, screen scale, CPU speed,
   save states, FTP server, Bluetooth gamepads, power settings and a key reference.
 - Bluetooth gamepads, Classic and BLE (tested with an Amazon Luna), and stereo SID sound.
 - Battery level, screen and keyboard brightness, dim when idle, and power off.
@@ -22,7 +26,7 @@ for credits and licences.
 ## Setting up the SD card
 
 ```
-c64/                 games: .prg, .d64, .g64, .zip (sub-folders are fine)
+c64/                 games: .prg, .d64, .g64, .crt, .zip (sub-folders are fine)
 c64/roms/            the Commodore ROMs (see below)
 config_ftp.conf      optional, for FTP: ssid=  password=  ftp_user=  ftp_password=
 ```

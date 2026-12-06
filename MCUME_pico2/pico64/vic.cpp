@@ -48,6 +48,7 @@
 
 #include "Teensy64.h"
 #include "vic.h"
+#include "cart.h"
 #include <string.h>
 #include <math.h>
 #include <stdlib.h>
@@ -2001,6 +2002,12 @@ void vic_adrchange(void) {
   cpu.vic.videomatrix =  cpu.vic.bank + (unsigned)(r18 & 0xf0) * 64;
 
   unsigned charsetAddr = r18 & 0x0e;
+  if (cart_mode == CART_ULTIMAX) {
+    // PicoC64: in Ultimax mode the VIC sees ROMH ($F000-$FFFF) at $3000-$3FFF of every bank,
+    // and no character ROM. (Only the character set follows it here, not the screen or sprites.)
+    if (charsetAddr >= 0x0c) cpu.vic.charsetPtrBase = cart_hi + 0x1000 + (charsetAddr - 0x0c) * 0x400;
+    else cpu.vic.charsetPtrBase = &cpu.RAM[charsetAddr * 0x400 + cpu.vic.bank];
+  } else
   if  ((cpu.vic.bank & 0x4000) == 0) {
     if (charsetAddr == 0x04) cpu.vic.charsetPtrBase =  ((uint8_t *)&rom_characters);
     else if (charsetAddr == 0x06) cpu.vic.charsetPtrBase =  ((uint8_t *)&rom_characters) + 0x800;

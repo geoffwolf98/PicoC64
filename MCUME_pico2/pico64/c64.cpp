@@ -550,6 +550,22 @@ void c64_ColdReset(void) {
   cpu_reset();
 }
 
+// PicoC64: as at power on (a cartridge going in or out): RAM, the PLA, CIAs, VIC, SID and the CPU
+void c64_HardReset(void) {
+  resetPLA();
+  resetCia1();
+  resetCia2();
+  resetVic();
+#ifdef HAS_SND
+  playSID.reset();
+  extern uint8_t sid_shadow[32];
+  memset(sid_shadow, 0, sizeof(sid_shadow));
+#endif
+  vdrive_reset_bus();
+  drive1541_reset();
+  cpu_reset();
+}
+
 // type text into the C64 keyboard buffer (PETSCII, max 10 chars)
 void c64_TypeKeys(const char *s, int n) {
   if (n > 10) n = 10;
