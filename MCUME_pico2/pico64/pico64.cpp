@@ -1104,7 +1104,7 @@ static void run_menu(void) {
             static char d64dir8[128] = "";
             const char *ex[] = {"<Eject: use loose files in c64/>"};
             char path[160];
-            int k = browse(" Drive 8 image (read-only)", ".D64|.G64|.ZIP", ex, 1, d64dir8, path, sizeof(path));
+            int k = browse(" Drive 8 image (read-only)", ".D64|.D81|.G64|.ZIP", ex, 1, d64dir8, path, sizeof(path));
             int v = k == 1 ? offer_vsf(path, true) : -1;
             if (v == 1) { done = true; break; }
             if (v == 0) break;
@@ -1122,7 +1122,7 @@ static void run_menu(void) {
             static char d64dir9[128] = "";
             const char *ex[] = {"<New blank image>", "<Eject>"};
             char path[160];
-            int k = browse(" Drive 9 image (writable)", ".D64|.ZIP", ex, 2, d64dir9, path, sizeof(path));
+            int k = browse(" Drive 9 image (writable)", ".D64|.D81|.ZIP", ex, 2, d64dir9, path, sizeof(path));
             int v = k == 2 ? offer_vsf(path, true) : -1;
             if (v == 1) { done = true; break; }
             if (v == 0) break;
@@ -1263,7 +1263,7 @@ void emu_DrawVsync(void)
         if (t0 == 0) t0 = now;
         if (now - t0 >= 2000000) {
             float fps = frames * 1000000.0f / (float)(now - t0);
-            snprintf(fpsbuf, sizeof(fpsbuf), "%2d fps %3d%%", (int)(fps + 0.5f), (int)(fps * 2.0f + 0.5f));
+            snprintf(fpsbuf, sizeof(fpsbuf), "%3d%%", (int)(fps * 2.0f + 0.5f));   // speed: 100% = 50 fps
             frames = 0; t0 = now; pending = true;
         }
         // Key help in the black bar above the picture (drawn once)
@@ -1287,7 +1287,7 @@ void emu_DrawVsync(void)
         else if ((pending || helpDone == false || jm != lastJoy || lk != lastLock || tb != lastTurbo) && !fb_dma_busy) {
             static const char *jn[3] = {"KEYB", "JOY2", "JOY1"};
             char st[48];
-            snprintf(st, sizeof(st), "%-4s %s %s %-11s", jn[jm], lk ? "SHL" : "   ", tb ? "TRB" : "   ", fpsbuf);
+            snprintf(st, sizeof(st), "%-4s %s %s %-4s", jn[jm], lk ? "SHL" : "   ", tb ? "TRB" : "   ", fpsbuf);
             lcd_set_text_colors(GREEN, BLACK);
             lcd_set_cursor(0, 296);
             lcd_print_string(st);
@@ -1296,31 +1296,43 @@ void emu_DrawVsync(void)
             pending = false;
         }
     }
-    // Drive 8 activity (true drive): track number, R while the motor runs, W after writes; flashing
+    // Drive activity: "D8 T18 R", flashing. True drive: track, R while the motor runs, W after
+    // writes. Virtual drive (8 or 9): the track of the last sector read or written and the bytes
+    // of the current file so far, held for about half a second after the last access.
     {
-        static int dcount = 0, lastw = 0, wflash = 0;
-        static char lastd[12] = "";
+        static int dcount = 0, lastw = 0, wflash = 0, vhold = 0;
+        static uint32_t lastvseq = 0;
+        static char lastd[16] = "";
         int H = scales[scale_mode].H, gap = (320 - H) / 2;
         if (++dcount >= 8 && gap >= 9 && !fb_dma_busy) {
             dcount = 0;
             static bool blink = false;
             blink = !blink;
-            char d[12] = "        ";
-            if (drive1541_enabled()) {
+            char d[16] = "             ";
+            int vdev, vtrk; bool vw; uint32_t vbytes;
+            uint32_t vseq = vdrive_activity(&vdev, &vtrk, &vw, &vbytes);
+            if (vseq != lastvseq) { lastvseq = vseq; vhold = 4; }
+            if (vhold > 0) {
+                vhold--;
+                char kb[8];
+                if (vbytes >= 1024 * 1000) snprintf(kb, sizeof(kb), "%luM", (unsigned long)(vbytes >> 20));
+                else snprintf(kb, sizeof(kb), "%luK", (unsigned long)((vbytes + 1023) >> 10));
+                snprintf(d, sizeof(d), "D%d T%-2d %c %4s", vdev, vtrk, blink ? (vw ? 'W' : 'R') : ' ', kb);
+            } else if (drive1541_enabled()) {
                 int trk; bool motor; uint32_t w;
                 drive1541_status(&trk, &motor, &w);
                 if ((int)w != lastw) { lastw = w; wflash = 6; }
                 char rw = ' ';
                 if (wflash > 0) { wflash--; rw = 'W'; }
                 else if (motor) rw = 'R';
-                snprintf(d, sizeof(d), "D8 T%-2d %c", trk, blink ? rw : ' ');
+                snprintf(d, sizeof(d), "D8 T%-2d %c     ", trk, blink ? rw : ' ');
             }
             if (drive_redraw) bredraw_pending = true;
             if (strcmp(d, lastd) || drive_redraw) {
                 drive_redraw = false;
                 strcpy(lastd, d);
                 lcd_set_text_colors(rd_color(d), BLACK);
-                lcd_set_cursor(200, H == 240 ? 296 : 320 - gap + (gap - 8) / 2);
+                lcd_set_cursor(160, H == 240 ? 296 : 320 - gap + (gap - 8) / 2);
                 lcd_print_string(d);
                 lcd_spi_raise_cs();
             }

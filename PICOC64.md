@@ -6,7 +6,7 @@ and build as the `pico64` target.
 
 PicoC64 adds the following to the PicoCalc C64 port:
 - keyboard, SD card and speed fixes
-- virtual 1541 drives 8 and 9 for .d64 images
+- virtual drives 8 and 9 for .d64 (1541) and .d81 (1581) images, with a drive light
 - a true 1541 drive emulation for fastloaders
 - the F10 menu, save states and screen scaling
 - VICE snapshots (.vsf), cartridges (.crt) and screenshots

@@ -43,6 +43,7 @@ extern "C" {
 struct drive_t {
     bool mounted, readonly;
     bool g64;          // GCR image: only the true drive (drive1541) can read it
+    bool d81;          // 1581 image: 80 tracks of 40 sectors, directory on track 40
     FIL fil;
     char path[160];
     int tracks;
@@ -70,7 +71,13 @@ static drive_t drv[2];          // [0] = device 8, [1] = device 9
 static chan_t ch[2][16];
 static uint8_t dirbuf[8192];    // directory listing (one at a time)
 static int dirlen, dirpos, dirdrive = -1;
-static uint8_t bam[256];
+static uint8_t bam[512];        // .d64: 18/0; .d81: 40/1 (tracks 1-40) and 40/2 (tracks 41-80)
+static bool bam81;              // which layout bam[] holds
+
+// drive activity for the on-screen indicator (pico64.cpp)
+static uint32_t act_seq, act_bytes;
+static uint8_t act_dev = 8, act_t;
+static bool act_w;
 
 static int listen_dev = -1, talk_dev = -1, listen_ch = 0, talk_ch = 0;
 static int listen_mode = 0;     // 0 none, 1 data, 2 collecting open name
@@ -80,28 +87,38 @@ static int namelen;
 static int drvidx(int dev) { return (dev == 8) ? 0 : (dev == 9) ? 1 : -1; }
 
 static int spt(int t) { return t <= 17 ? 21 : t <= 24 ? 19 : t <= 30 ? 18 : 17; }
+static int spt(const drive_t &d, int t) { return d.d81 ? 40 : spt(t); }
+static int dir_track(const drive_t &d) { return d.d81 ? 40 : 18; }
+static int dir_first(const drive_t &d) { return d.d81 ? 3 : 1; }   // first directory sector
 
-static long secoff(int t, int s) {
+static long secoff(const drive_t &d, int t, int s) {
+    if (d.d81) return ((t - 1) * 40L + s) * 256L;
     long o = 0;
     for (int i = 1; i < t; i++) o += spt(i);
     return (o + s) * 256L;
 }
 
 static bool valid_ts(drive_t &d, int t, int s) {
-    return t >= 1 && t <= d.tracks && s >= 0 && s < spt(t);
+    return t >= 1 && t <= d.tracks && s >= 0 && s < spt(d, t);
+}
+
+static void activity(drive_t &d, int t, bool w) {
+    act_seq++; act_dev = (&d == &drv[1]) ? 9 : 8; act_t = t; act_w = w;
 }
 
 static bool rd_sector(drive_t &d, int t, int s, uint8_t *buf) {
     if (!valid_ts(d, t, s)) return false;
     UINT n;
-    if (f_lseek(&d.fil, secoff(t, s)) != FR_OK) return false;
+    if (f_lseek(&d.fil, secoff(d, t, s)) != FR_OK) return false;
+    activity(d, t, false);
     return f_read(&d.fil, buf, 256, &n) == FR_OK && n == 256;
 }
 
 static bool wr_sector(drive_t &d, int t, int s, const uint8_t *buf) {
     if (d.readonly || !valid_ts(d, t, s)) return false;
     UINT n;
-    if (f_lseek(&d.fil, secoff(t, s)) != FR_OK) return false;
+    if (f_lseek(&d.fil, secoff(d, t, s)) != FR_OK) return false;
+    activity(d, t, true);
     bool ok = f_write(&d.fil, buf, 256, &n) == FR_OK && n == 256;
     f_sync(&d.fil);
     return ok;
@@ -114,31 +131,46 @@ static void set_status(drive_t &d, int code, const char *msg, int t = 0, int s =
 
 /* ---------------------------------------------------------------- BAM */
 
-static bool bam_load(drive_t &d) { return rd_sector(d, 18, 0, bam); }
-static bool bam_save(drive_t &d) { return wr_sector(d, 18, 0, bam); }
+static bool bam_load(drive_t &d) {
+    bam81 = d.d81;
+    if (d.d81) return rd_sector(d, 40, 1, bam) && rd_sector(d, 40, 2, bam + 256);
+    return rd_sector(d, 18, 0, bam);
+}
+static bool bam_save(drive_t &d) {
+    if (d.d81) return wr_sector(d, 40, 1, bam) && wr_sector(d, 40, 2, bam + 256);
+    return wr_sector(d, 18, 0, bam);
+}
 
-static bool bam_isfree(int t, int s) { return bam[4 * t + 1 + (s >> 3)] & (1 << (s & 7)); }
+// a track's BAM entry: free count, then the sector bits (1 = free)
+// .d64: 4 bytes at 4*t in 18/0; .d81: 6 bytes from $10 in 40/1 or 40/2
+static uint8_t *bam_entry(int t) {
+    if (bam81) return &bam[(t > 40 ? 256 : 0) + 0x10 + ((t - 1) % 40) * 6];
+    return &bam[4 * t];
+}
+
+static bool bam_isfree(int t, int s) { return bam_entry(t)[1 + (s >> 3)] & (1 << (s & 7)); }
 
 static void bam_set(int t, int s, bool isfree) {
-    uint8_t *p = &bam[4 * t];
+    uint8_t *p = bam_entry(t);
     bool was = bam_isfree(t, s);
     if (isfree && !was) { p[1 + (s >> 3)] |= (1 << (s & 7)); p[0]++; }
     if (!isfree && was) { p[1 + (s >> 3)] &= ~(1 << (s & 7)); p[0]--; }
 }
 
 static int blocks_free(drive_t &d) {
-    int n = 0;
-    for (int t = 1; t <= 35 && t <= d.tracks; t++) if (t != 18) n += bam[4 * t];
+    int n = 0, last = d.d81 ? 80 : 35, dt = dir_track(d);
+    for (int t = 1; t <= last && t <= d.tracks; t++) if (t != dt) n += bam_entry(t)[0];
     return n;
 }
 
 // allocate a data sector, tracks nearest to the directory first
 static bool bam_alloc(drive_t &d, int *t, int *s) {
-    for (int dist = 1; dist < 18; dist++) {
+    int dt = dir_track(d), last = d.d81 ? 80 : 35;
+    for (int dist = 1; dist < last; dist++) {
         for (int sign = -1; sign <= 1; sign += 2) {
-            int tt = 18 + sign * dist;
-            if (tt < 1 || tt > 35 || tt > d.tracks) continue;
-            for (int ss = 0; ss < spt(tt); ss++)
+            int tt = dt + sign * dist;
+            if (tt < 1 || tt > last || tt > d.tracks) continue;
+            for (int ss = 0; ss < spt(d, tt); ss++)
                 if (bam_isfree(tt, ss)) { bam_set(tt, ss, false); *t = tt; *s = ss; return true; }
         }
     }
@@ -163,7 +195,7 @@ static bool name_match(const uint8_t *dirname, const char *pat) {
 
 // find directory entry; returns true and fills sector/offset
 static bool dir_find(drive_t &d, const char *pat, uint8_t *sec, int *dt, int *ds, int *off) {
-    int t = 18, s = 1, guard = 0;
+    int t = dir_track(d), s = dir_first(d), guard = 0;
     while (t && guard++ < 40) {
         if (!rd_sector(d, t, s, sec)) return false;
         for (int e = 0; e < 8; e++) {
@@ -202,7 +234,7 @@ static int scratch(drive_t &d, const char *pat) {
 
 static bool dir_add(drive_t &d, const char *name, uint8_t type, int ft, int fs, int blocks) {
     uint8_t sec[256];
-    int t = 18, s = 1, guard = 0;
+    int t = dir_track(d), s = dir_first(d), guard = 0;
     while (guard++ < 40) {
         if (!rd_sector(d, t, s, sec)) return false;
         for (int e = 0; e < 8; e++) {
@@ -216,15 +248,15 @@ static bool dir_add(drive_t &d, const char *name, uint8_t type, int ft, int fs, 
                 return wr_sector(d, t, s, sec);
             }
         }
-        if (sec[0] == 0) {   // extend directory on track 18
-            int ns = -1;
-            for (int i = 1; i < spt(18); i++) if (bam_isfree(18, i)) { ns = i; break; }
+        if (sec[0] == 0) {   // extend the directory on its own track
+            int ns = -1, dtk = dir_track(d);
+            for (int i = dir_first(d); i < spt(d, dtk); i++) if (bam_isfree(dtk, i)) { ns = i; break; }
             if (ns < 0) return false;
-            bam_set(18, ns, false);
-            sec[0] = 18; sec[1] = ns;
+            bam_set(dtk, ns, false);
+            sec[0] = dtk; sec[1] = ns;
             wr_sector(d, t, s, sec);
             uint8_t blank[256]; memset(blank, 0, 256); blank[1] = 0xFF;
-            wr_sector(d, 18, ns, blank);
+            wr_sector(d, dtk, ns, blank);
         }
         t = sec[0]; s = sec[1];
     }
@@ -247,20 +279,28 @@ static void build_dir(drive_t &d) {
         for (int i = 0; i < n; i++) dir_put(txt[i]);
         dir_put(0);
     };
-    if (!bam_load(d)) memset(bam, 0, 256);
+    if (!bam_load(d)) memset(bam, 0, sizeof(bam));
+    // disk name and ID: .d64 in 18/0 from $90, .d81 in 40/0 from $04
+    uint8_t hdr[256];
+    const uint8_t *hn;
+    if (d.d81) { if (!rd_sector(d, 40, 0, hdr)) memset(hdr, 0xA0, 256); hn = hdr + 0x04; }
+    else hn = bam + 0x90;
     char l[40];
     int n = 0;
     l[n++] = 0x12; l[n++] = '"';
-    for (int i = 0; i < 16; i++) l[n++] = (bam[0x90 + i] == 0xA0) ? ' ' : bam[0x90 + i];
+    for (int i = 0; i < 16; i++) l[n++] = (hn[i] == 0xA0) ? ' ' : hn[i];
     l[n++] = '"'; l[n++] = ' ';
-    l[n++] = bam[0xA2]; l[n++] = bam[0xA3]; l[n++] = ' '; l[n++] = bam[0xA5]; l[n++] = bam[0xA6];
+    l[n++] = hn[18]; l[n++] = hn[19]; l[n++] = ' '; l[n++] = hn[21]; l[n++] = hn[22];
     line(0, l, n);
     static const char *types[] = {"DEL", "SEQ", "PRG", "USR", "REL", "???", "???", "???"};
-    int t = 18, s = 1, guard = 0;
-    while (t && guard++ < 40 && rd_sector(d, t, s, sec)) {
+    int t = dir_track(d), s = dir_first(d), guard = 0;
+    bool full = false;
+    while (t && !full && guard++ < 40 && rd_sector(d, t, s, sec)) {
         for (int e = 0; e < 8; e++) {
             uint8_t *en = sec + e * 32;
             if (en[2] == 0) continue;
+            // keep room for the BLOCKS FREE line and the end marker (a .d81 can list ~300 files)
+            if (dirlen > (int)sizeof(dirbuf) - 80) { full = true; break; }
             int blocks = en[30] | (en[31] << 8);
             n = 0;
             if (blocks < 10) l[n++] = ' ';
@@ -320,6 +360,7 @@ static void do_open(int di, int chn, const char *raw) {
     drive_t &d = drv[di];
     chan_t &c = ch[di][chn];
     memset(&c, 0, sizeof(c));
+    if (chn != 15) act_bytes = 0;      // the indicator counts this file's bytes
     if (chn == 15) { if (raw[0]) exec_command(di, raw); return; }
     if (raw[0] == '$') {
         build_dir(d); dirdrive = di;
@@ -532,12 +573,14 @@ static void exec_command(int di, const char *cmd) {
 
 void vdrive_format(int di, const char *name, const char *id) {
     drive_t &d = drv[di];
+    if (d.d81) return;                 // formatting is for .d64 only
     uint8_t b[256];
     memset(b, 0, 256);
     for (int t = 1; t <= d.tracks; t++)
         for (int s = 0; s < spt(t); s++)
             if (t != 18) wr_sector(d, t, s, b);
-    memset(bam, 0, 256);
+    memset(bam, 0, sizeof(bam));
+    bam81 = false;
     bam[0] = 18; bam[1] = 1; bam[2] = 0x41;
     for (int t = 1; t <= 35; t++) {
         int n = spt(t);
@@ -572,14 +615,20 @@ bool vdrive_mount(int dev, const char *path, bool readonly) {
         if (dev != 8) { f_close(&d.fil); return false; }
         if (!readonly) { f_close(&d.fil); f_open(&d.fil, path, FA_READ); readonly = true; }
         d.tracks = 0;
+        d.d81 = false;
+    } else if (sz == 819200 || sz == 822400) {
+        // D81: 1581 image (822400 has an error byte per sector at the end)
+        d.d81 = true;
+        d.tracks = 80;
     } else {
+        d.d81 = false;
         d.tracks = (sz >= 196608) ? 40 : 35;
         if (sz < 174848) { f_close(&d.fil); return false; }
     }
     d.mounted = true; d.readonly = readonly;
     strncpy(d.path, path, sizeof(d.path) - 1);
     memset(ch[di], 0, sizeof(ch[di]));
-    set_status(d, 73, "CBM DOS V2.6 1541");
+    set_status(d, 73, d.d81 ? "COPYRIGHT CBM DOS V10 1581" : "CBM DOS V2.6 1541");
     if (dev == 8 && drive1541_enabled()) drive1541_disk_changed();
     return true;
 }
@@ -614,7 +663,15 @@ bool vdrive_create_blank(const char *path, const char *name) {
     return true;
 }
 
-FIL *vdrive_fil(int dev) { int di = drvidx(dev); return (di >= 0 && drv[di].mounted) ? &drv[di].fil : nullptr; }
+// the true drive reads the image file directly: a 1541 cannot read a 1581 disk
+FIL *vdrive_fil(int dev) { int di = drvidx(dev); return (di >= 0 && drv[di].mounted && !drv[di].d81) ? &drv[di].fil : nullptr; }
+bool vdrive_is_d81(int dev) { int di = drvidx(dev); return di >= 0 && drv[di].mounted && drv[di].d81; }
+
+// for the drive indicator: changes on every sector read or written
+uint32_t vdrive_activity(int *dev, int *track, bool *write, uint32_t *bytes) {
+    *dev = act_dev; *track = act_t; *write = act_w; *bytes = act_bytes;
+    return act_seq;
+}
 bool vdrive_mounted(int dev) { int di = drvidx(dev); return di >= 0 && drv[di].mounted; }
 bool vdrive_is_g64(int dev) { int di = drvidx(dev); return di >= 0 && drv[di].mounted && drv[di].g64; }
 bool vdrive_readonly(int dev) { int di = drvidx(dev); return di >= 0 && drv[di].readonly; }
@@ -667,7 +724,7 @@ static void passthrough(uint16_t addr) {
 
 void vdrive_trap(uint16_t addr) {
     uint8_t a = cpu.a;
-    if (truedrive8 && drv[0].mounted) {
+    if (truedrive8 && drv[0].mounted && !drv[0].d81) {   // a .d81 stays on the virtual drive
         bool pt = false;
         switch (addr) {
         case 0xED0C: pt_listen = pt = ((a & 0x1F) == 8); break;
@@ -710,7 +767,7 @@ void vdrive_trap(uint16_t addr) {
         if (listen_mode == 2) { if (namelen < 63) namebuf[namelen++] = a; }
         else if (listen_mode == 1) {
             if (listen_ch == 15) { if (drv[di].cmdlen < 63) drv[di].cmd[drv[di].cmdlen++] = a; }
-            else write_byte(di, ch[di][listen_ch], a);
+            else { write_byte(di, ch[di][listen_ch], a); act_bytes++; }
         }
         break;
     }
@@ -736,6 +793,7 @@ void vdrive_trap(uint16_t addr) {
         if (talk_dev < 0) { ST |= 0x02; cpu.a = 0x0D; rts(); return; }
         bool eoi, fail;
         uint8_t b = read_byte(drvidx(talk_dev), talk_ch, &eoi, &fail);
+        if (!fail && talk_ch != 15) act_bytes++;
         if (fail) ST |= 0x42;
         else if (eoi) ST |= 0x40;
         cpu.a = b;

@@ -21,4 +21,6 @@ extern "C" {
 #endif
 FIL *vdrive_fil(int dev);
 bool vdrive_is_g64(int dev);   // GCR image (true drive only)
+bool vdrive_is_d81(int dev);   // 1581 image (virtual drive only)
+uint32_t vdrive_activity(int *dev, int *track, bool *write, uint32_t *bytes);
 #endif

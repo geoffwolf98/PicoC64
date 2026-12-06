@@ -7,7 +7,12 @@ for credits and licences.
 ## Features
 
 - Runs at 50 Hz on the 320x320 screen. Scaling options are x1, x1.2, x1.33 (fill) and x1.5.
-- Virtual 1541 drives 8 and 9 for .d64 images. Drive 9 can hold a new blank disk.
+- Virtual drives 8 and 9 for .d64 (1541) and .d81 (1581, 800 KB) images. Drive 9 can hold a
+  new blank .d64 disk. A .d81 works through the KERNAL (LOAD, SAVE, OPEN, directory); the true
+  drive is a 1541, so it cannot read a .d81, which stays on the virtual drive.
+- Drive light: while a drive is in use, e.g. "D8 T18 R 34K" shows next to the battery: the
+  drive, the track, R or W (flashing) and, on the virtual drives, the bytes of the current
+  file so far. It shows below the picture in the x1, x1.2 and x1.5 scales (not in x1.33 fill).
   LOAD, SAVE, SEQ files and block commands are supported.
 - True 1541 drive emulation, ported from Frodo, for fastloaders. G64 images work too.
 - Cartridges (.crt) from F10 > P: plain 8K, 16K and Ultimax cartridges (type 0), e.g.
@@ -15,7 +20,7 @@ for credits and licences.
   true drive is off (its ROM buffer holds the cartridge); the virtual drives still work.
   Bank-switched types (Ocean, Magic Desk, EasyFlash) are not supported yet.
 - Screenshots: Ctrl+F10 saves the C64 picture (320x240, unscaled) as a BMP in c64/shots/.
-- You can browse inside .zip files for .d64, .g64, .prg, .crt and .vsf.
+- You can browse inside .zip files for .d64, .d81, .g64, .prg, .crt and .vsf.
 - VICE snapshots (.vsf) load from F10 > P, F10 > L > S, or the drive browsers. They are
   recognised by content, so a snapshot saved with the wrong name (e.g. .d64) still loads.
   Snapshots from VICE 2.x and 3.x (x64 and x64sc) are supported; not ones with a cartridge.
@@ -27,7 +32,7 @@ for credits and licences.
 ## Setting up the SD card
 
 ```
-c64/                 games: .prg, .d64, .g64, .crt, .zip (sub-folders are fine)
+c64/                 games: .prg, .d64, .d81, .g64, .crt, .zip (sub-folders are fine)
 c64/roms/            the Commodore ROMs (see below)
 c64/shots/           screenshots (made by PicoC64)
 config_ftp.conf      optional, for FTP: ssid=  password=  ftp_user=  ftp_password=
