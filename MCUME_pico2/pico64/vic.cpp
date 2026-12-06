@@ -101,7 +101,9 @@ void fastFillLineNoSprites(tpixel * p, const tpixel * pe, const uint16_t col);
 // PicoC64: on a bad line the c-access cycles are stolen from the CPU. They are counted here
 // (vic_stolen) and run in one go after the line, so a bad line started in mid-line by a $D011
 // write (FLI) costs only the cycles left, not all 40. After such a start the CPU still has the
-// bus for 3 cycles (BA lead), and those 3 c-accesses read $FF: the "FLI bug" at the left edge.
+// bus for 3 cycles (BA lead). On a C64 those 3 c-accesses read $FF (the "FLI bug"), but that is
+// not shown here: the CPU timing is a few cycles off at such writes, so games that time them to
+// miss the c-accesses (1942's score panel) would show garbage characters.
 static int vic_stolen, vic_ba_lead;
 static int vic_chars, vic_trans_x;  // characters done this line; where the idle state ended
 static bool vic_cacc;               // inside the 40 c-access cycles of a line
@@ -112,7 +114,8 @@ static bool vic_cacc;               // inside the 40 c-access cycles of a line
 #define BADLINE(x) {vic_chars++; if (cpu.vic.badline) { \
       if (vic_ba_lead) { \
         vic_ba_lead--; \
-        cpu.vic.lineMemChr[x] = 0xFF; cpu.vic.lineMemCol[x] = 0x0F; \
+        cpu.vic.lineMemChr[x] = cpu.RAM[cpu.vic.videomatrix + ((vc + x) & 0x3ff)]; \
+        cpu.vic.lineMemCol[x] = cpu.vic.COLORRAM[(vc + x) & 0x3ff]; \
         cpu_clock(1); \
       } else { \
         cpu.vic.lineMemChr[x] = cpu.RAM[cpu.vic.videomatrix + ((vc + x) & 0x3ff)]; \
@@ -1660,16 +1663,12 @@ g-Zugriff
     if (vic_stolen) cia_clockt(vic_stolen);	// cycles stolen for the c-accesses
     if (!cpu.vic.idle) {
       // PicoC64: a bad line started in mid-line ($D011 write, FLI-style) took the VIC out of the
-      // idle state: from there it fetched the colour data (the first 3 read $FF, the FLI bug) and
-      // counted VC on. Teensy64 stayed idle for the whole line, so VC stopped and every row after
+      // idle state: from there it fetched the colour data and counted VC on. Teensy64 stayed idle for the whole line, so VC stopped and every row after
       // it came from the wrong place (Deus Ex Machina's picture with the face).
       int x0 = vic_trans_x < 0 ? 0 : (vic_trans_x > 40 ? 40 : vic_trans_x);
       for (int x = x0; x < 40; x++) {
-        if (x < x0 + 3) { cpu.vic.lineMemChr[x] = 0xFF; cpu.vic.lineMemCol[x] = 0x0F; }
-        else {
-          cpu.vic.lineMemChr[x] = cpu.RAM[cpu.vic.videomatrix + ((vc + x) & 0x3ff)];
-          cpu.vic.lineMemCol[x] = cpu.vic.COLORRAM[(vc + x) & 0x3ff];
-        }
+        cpu.vic.lineMemChr[x] = cpu.RAM[cpu.vic.videomatrix + ((vc + x) & 0x3ff)];
+        cpu.vic.lineMemCol[x] = cpu.vic.COLORRAM[(vc + x) & 0x3ff];
       }
       vc = (vc + 40 - x0) & 0x3ff;
     }
