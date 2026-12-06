@@ -14,6 +14,7 @@ for credits and licences.
   International Soccer. F10 > P > Eject cartridge takes it out. While a cartridge is in, the
   true drive is off (its ROM buffer holds the cartridge); the virtual drives still work.
   Bank-switched types (Ocean, Magic Desk, EasyFlash) are not supported yet.
+- Screenshots: Ctrl+F10 saves the C64 picture (320x240, unscaled) as a BMP in c64/shots/.
 - You can browse inside .zip files for .d64, .g64, .prg, .crt and .vsf.
 - VICE snapshots (.vsf) load from F10 > P, F10 > L > S, or the drive browsers. They are
   recognised by content, so a snapshot saved with the wrong name (e.g. .d64) still loads.
@@ -28,6 +29,7 @@ for credits and licences.
 ```
 c64/                 games: .prg, .d64, .g64, .crt, .zip (sub-folders are fine)
 c64/roms/            the Commodore ROMs (see below)
+c64/shots/           screenshots (made by PicoC64)
 config_ftp.conf      optional, for FTP: ssid=  password=  ftp_user=  ftp_password=
 ```
 
@@ -49,7 +51,7 @@ Launch `PicoC64.uf2` from pelrun's [uf2loader](https://github.com/pelrun/uf2load
 | Key | Action |
 |---|---|
 | F10 (Shift+F5) | Menu. Esc, F5 or F10 closes it |
-| Ctrl+F10 | Turbo |
+| Ctrl+F10 | Screenshot to c64/shots/ (BMP). Turbo is in the F10 menu (T) |
 | F9 | Back to the uf2loader menu |
 | Ctrl+F9 | Restart the C64 |
 | Esc | RUN/STOP |

@@ -66,6 +66,7 @@ static bool ctrlDown = false;
 
 // ---- menu key queue (filled on core 1, read on core 0)
 static volatile bool inMenu = false, menuRequest = false;
+static volatile bool shotRequest = false;     // Ctrl+F10: screenshot at the end of this frame
 static volatile uint8_t mq[32];
 static volatile int mq_head = 0, mq_tail = 0;
 static void menu_push(int code) {
@@ -181,8 +182,8 @@ static void kbd_poll_core1(void) {
             watchdog_reboot(0, 0, 10);
             while (true) tight_loop_contents();
         }
-        if (code == 0x90 && pressed && ctrlDown) {   // Ctrl+F10: turbo on/off
-            turbo = !turbo;
+        if (code == 0x90 && pressed && ctrlDown) {   // Ctrl+F10: screenshot (F10 never reaches the C64)
+            if (!inMenu) shotRequest = true;
             continue;
         }
         if (code >= 0xA1 && code <= 0xA5 && inMenu) continue;   // modifiers: not for the menu
@@ -386,6 +387,55 @@ void __not_in_flash_func(emu_DrawLine16)(unsigned short * VBuf, int width, int h
         *dst++ = ((a >> 8) | ((a & 0xff) << 8)) | (((b >> 8) | ((b & 0xff) << 8)) << 16);
     }
     for (int k = 1; k < out_count[line]; k++) memcpy(row + k * FB_WIDTH * 2, row, FB_WIDTH * 2);
+}
+
+// ======================================================================
+// Screenshots (Ctrl+F10): the C64 picture as it was last drawn, unscaled (320x240, or
+// 320x200 in the x1.5 mode, which has no border lines), as a 24-bit BMP in c64/shots/.
+// Runs on core 0 at the end of a frame, so the frame buffer holds a whole frame.
+// ======================================================================
+static void put16(uint8_t *p, uint32_t v) { p[0] = v; p[1] = v >> 8; }
+static void put32(uint8_t *p, uint32_t v) { p[0] = v; p[1] = v >> 8; p[2] = v >> 16; p[3] = v >> 24; }
+
+static bool take_screenshot(char *name, int namelen) {
+    static int next = 1;
+    char path[48];
+    f_mkdir(ROMSDIR "/shots");
+    FILINFO fi;
+    for (; next <= 9999; next++) {
+        snprintf(path, sizeof(path), ROMSDIR "/shots/SHOT%04d.BMP", next);
+        if (f_stat(path, &fi) != FR_OK) break;
+    }
+    if (next > 9999) return false;
+    snprintf(name, namelen, "SHOT%04d.BMP", next);
+    int rows = 0;
+    for (int y = 0; y < FB_HEIGHT; y++) if (out_count[y]) rows++;
+    const int W = FB_WIDTH, rowbytes = W * 3;               // 960: already a multiple of 4
+    uint8_t h[54] = {'B', 'M'};
+    put32(h + 2, 54 + rows * rowbytes); put32(h + 10, 54);
+    put32(h + 14, 40); put32(h + 18, W); put32(h + 22, rows);   // bottom-up, as most readers expect
+    put16(h + 26, 1); put16(h + 28, 24); put32(h + 34, rows * rowbytes);
+    put32(h + 38, 2835); put32(h + 42, 2835);                   // 72 dpi
+    FIL f; UINT n;
+    if (f_open(&f, path, FA_WRITE | FA_CREATE_NEW) != FR_OK) return false;
+    bool ok = f_write(&f, h, 54, &n) == FR_OK && n == 54;
+    static uint8_t buf[320 * 3];
+    for (int y = FB_HEIGHT - 1; ok && y >= 0; y--) {
+        if (!out_count[y]) continue;
+        const uint8_t *src = &frame_buffer[out_first[y] * FB_WIDTH * 2];
+        for (int x = 0; x < W; x++) {
+            uint16_t p = (uint16_t)(src[2 * x] << 8 | src[2 * x + 1]);   // stored byte-swapped
+            uint8_t r = (p >> 11) & 31, g = (p >> 5) & 63, b = p & 31;
+            buf[3 * x] = (b << 3) | (b >> 2);
+            buf[3 * x + 1] = (g << 2) | (g >> 4);
+            buf[3 * x + 2] = (r << 3) | (r >> 2);
+        }
+        ok = f_write(&f, buf, rowbytes, &n) == FR_OK && n == (UINT)rowbytes;
+    }
+    if (f_close(&f) != FR_OK) ok = false;
+    if (!ok) f_unlink(path);
+    else next++;
+    return ok;
 }
 
 // ======================================================================
@@ -746,7 +796,7 @@ static void show_keys(void) {
         {"F1 .. F5",         "C64 F1 .. F5"},
         {"Shift+F1 .. F3",   "C64 F6 .. F8"},
         {"F10  (Shift+F5)",  "This menu"},
-        {"Ctrl+F10",         "Turbo on/off"},
+        {"Ctrl+F10",         "Screenshot to c64/shots"},
         {"F9   (Shift+F4)",  "Firmware menu"},
         {"Ctrl+F9",          "Restart emulator"},
         {"Ctrl / Alt",       "CTRL / C="},
@@ -1175,6 +1225,20 @@ void emu_DrawVsync(void)
             dimmed = false;
         }
     }
+    if (shotRequest) {
+        shotRequest = false;
+        char name[16] = "";
+        bool ok = take_screenshot(name, sizeof(name));
+        while (fb_dma_busy) tight_loop_contents();
+        // shown for a moment over the picture; the next frames draw over it
+        char m[40];
+        snprintf(m, sizeof(m), ok ? " Saved c64/shots/%s " : " Screenshot failed%s ", ok ? name : "");
+        lcd_set_text_colors(BLACK, ok ? GREEN : RED);
+        lcd_set_cursor((320 - 8 * (int)strlen(m)) / 2, 152);
+        lcd_print_string(m);
+        lcd_spi_raise_cs();
+        sleep_ms(700);
+    }
     if (menuRequest && !inMenu) {
         run_menu();
         extern bool help_redraw; help_redraw = true;
@@ -1210,7 +1274,7 @@ void emu_DrawVsync(void)
             draw_rect_spi(0, 0, 319, 39, BLACK);      // clear top bar (boot leftovers)
             draw_rect_spi(0, 280, 319, 319, BLACK);   // clear bottom bar
             lcd_set_text_colors(RGB(160,160,160), BLACK);
-            lcd_set_cursor(0, 2);  lcd_print_string((char *)"F10 MENU  ^F10 Turbo  F9 Fw  ^F9 Reset");
+            lcd_set_cursor(0, 2);  lcd_print_string((char *)"F10 MENU  ^F10 Shot  F9 Fw  ^F9 Reset");
             lcd_set_cursor(0, 14); lcd_print_string((char *)"Esc RunStop Brk Sh+RunStop End Restore");
             lcd_set_cursor(0, 26); lcd_print_string((char *)"Caps ShiftLock   Sh+F1..F3 = C64 F6..F8");
             lcd_spi_raise_cs();
