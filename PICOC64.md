@@ -9,7 +9,7 @@ PicoC64 adds the following to the PicoCalc C64 port:
 - virtual drives 8 and 9 for .d64 (1541) and .d81 (1581) images, with a drive light
 - a true 1541 drive emulation for fastloaders
 - the F10 menu, save states and screen scaling
-- VICE snapshots (.vsf), cartridges (.crt) and screenshots
+- VICE snapshots (.vsf), cartridges (.crt), tapes (.t64) and screenshots
 - CPU speed settings and stereo audio
 - an FTP server
 - Bluetooth gamepads
@@ -27,7 +27,7 @@ PicoC64 stands on the work of many people. Thank you all.
 | [reSID](http://www.zimmers.net/anonftp/pub/cbm/crossplatform/emulators/resid/) | Dag Lem | GPL v2 or later | SID sound (`reSID/`) |
 | reSID adaptation for Teensy | Frank Bösing | GPL v3 or later | `reSID.cpp`, `reSID.h` |
 | [Frodo 4](https://github.com/cebix/frodo4) | Christian Bauer | GPL v2 or later | true 1541 drive: 6502, 6522 VIA and GCR code, ROM patches (`drive1541.cpp`, `d1541_emulline.h`, `d1541_via.h`); the cycle-exact 6526 CIA core (`cia1.cpp`, `cia1.h`) and the CPU interrupt timing rules |
-| [VICE](https://vice-emu.sourceforge.io/) | The VICE Team | GPL v2 or later | reference for the virtual drive's behaviour (status messages, directory format, block commands) in `vdrive.cpp`, the snapshot (.vsf) file and module layouts read by `vsf.cpp`, and the cartridge (.crt) file format read by `cart.cpp` |
+| [VICE](https://vice-emu.sourceforge.io/) | The VICE Team | GPL v2 or later | reference for the virtual drive's behaviour (status messages, directory format, block commands) in `vdrive.cpp`, the snapshot (.vsf) file and module layouts read by `vsf.cpp`, the cartridge (.crt) file format read by `cart.cpp`, and the handling of wrong end addresses in .t64 files in `t64.cpp` |
 | [simimod](https://github.com/geoffwolf98/simimod) | geoffwolf98 | 0BSD | deflate decoder for .zip support (`zipfile.cpp`), made streaming |
 | [puff](https://github.com/madler/zlib/tree/develop/contrib/puff) | Mark Adler | zlib licence | the deflate decoder simimod's is altered from |
 | [Raspberry Pi Pico SDK](https://github.com/raspberrypi/pico-sdk) | Raspberry Pi Ltd | BSD 3-clause | hardware support |
@@ -42,8 +42,8 @@ PicoC64 stands on the work of many people. Thank you all.
 
 The PicoC64 additions are licensed GPL v3 or later, the same as the Teensy64 core they
 extend. The new files are `vdrive.*`, `drive1541.*`, `btpad.*`, `ftpserver.*`, `radio.*`,
-`savestate.*`, `zipfile.*`, `roms.*` (the SD card ROM loader), `vsf.*` (VICE snapshots) and `cart.*`
-(cartridges), plus the changes elsewhere (e.g. the cartridge memory map in `pla.cpp` and the
+`savestate.*`, `zipfile.*`, `roms.*` (the SD card ROM loader), `vsf.*` (VICE snapshots), `cart.*`
+(cartridges) and `t64.*` (tapes), plus the changes elsewhere (e.g. the cartridge memory map in `pla.cpp` and the
 screenshot writer in `pico64.cpp`). The Frodo-derived drive and CIA code is GPL v2 or
 later, so it can be used under GPL v3. See `MCUME_pico2/pico64/COPYING`.
 

@@ -38,6 +38,7 @@
 #include "patches.h"
 extern uint8_t kernal_ram[8192];   // pla.cpp: KERNAL loaded from the SD card
 #include "vdrive.h"
+#include "t64.h"
 extern "C" {
 #include "ff.h"
 #include "tf_card.h"
@@ -89,6 +90,11 @@ int secondaryAddress;
 uint16_t addr,size;
 
 	device = cpu.RAM[0xBA];
+	// PicoC64: a .T64 picked in the menu is the tape in the datasette
+	if (device == 1 && t64_mounted()) {
+		if (!t64_kernal_load()) cpu.pc = 0xf530;   // ?FILE NOT FOUND
+		return;
+	}
 	// A mounted .d64 on drive 8/9 is served by the virtual drive through the ROM LOAD
 	if (device != 1 && device != 8 || vdrive_mounted(device)) {
 		//Jump to unpatched original address:

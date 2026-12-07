@@ -20,7 +20,11 @@ for credits and licences.
   true drive is off (its ROM buffer holds the cartridge); the virtual drives still work.
   Bank-switched types (Ocean, Magic Desk, EasyFlash) are not supported yet.
 - Screenshots: Ctrl+F10 saves the C64 picture (320x240, unscaled) as a BMP in c64/shots/.
-- You can browse inside .zip files for .d64, .d81, .g64, .prg, .crt and .vsf.
+- Tapes (.t64) from F10 > P: with more than one file inside you pick which to load. The tape
+  then stays in the "datasette", so a program that loads further parts from tape (LOAD from
+  device 1) gets them from the .t64. Loaders that read the tape signal themselves (turbo tape)
+  need a real tape recording (.tap), which is not supported.
+- You can browse inside .zip files for .d64, .d81, .g64, .prg, .t64, .crt and .vsf.
 - VICE snapshots (.vsf) load from F10 > P, F10 > L > S, or the drive browsers. They are
   recognised by content, so a snapshot saved with the wrong name (e.g. .d64) still loads.
   Snapshots from VICE 2.x and 3.x (x64 and x64sc) are supported; not ones with a cartridge.
@@ -32,7 +36,7 @@ for credits and licences.
 ## Setting up the SD card
 
 ```
-c64/                 games: .prg, .d64, .d81, .g64, .crt, .zip (sub-folders are fine)
+c64/                 games: .prg, .t64, .d64, .d81, .g64, .crt, .zip (sub-folders are fine)
 c64/roms/            the Commodore ROMs (see below)
 c64/shots/           screenshots (made by PicoC64)
 config_ftp.conf      optional, for FTP: ssid=  password=  ftp_user=  ftp_password=

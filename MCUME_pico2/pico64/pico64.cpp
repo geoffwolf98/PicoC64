@@ -28,6 +28,7 @@ extern "C" {
 #include "savestate.h"
 #include "vsf.h"
 #include "cart.h"
+#include "t64.h"
 #include "cpu.h"
 extern "C" {
 #include "ff.h"
@@ -666,6 +667,61 @@ static bool load_prg_and_run(const char *path) {
     return true;
 }
 
+// ---- .T64 tape archives: pick a file inside, load and RUN/SYS it; the T64 stays in the
+// "datasette" so the program can load further parts from tape (t64.cpp)
+static int t64_choose(const char *path, t64_file *dir, int cnt) {
+    int sel = 0, top = 0;
+    const int rows = 15;
+    while (true) {
+        mclear();
+        mtext(0, 0, " Tape: pick a file to load", YELLOW);
+        char where[41];
+        snprintf(where, sizeof(where), " %.38s", basename_of(path));
+        mtext(0, 1, where, GRAY);
+        for (int i = 0; i < rows && top + i < cnt; i++) {
+            int k = top + i;
+            char line[41];
+            snprintf(line, sizeof(line), " %-16s  $%04X-$%04X", dir[k].name, dir[k].start, (dir[k].start + dir[k].len) & 0xffff);
+            bool hl = (k == sel);
+            mtext(0, 3 + i, line, hl ? BLACK : WHITE, hl ? GREEN : BLACK);
+        }
+        mtext(0, 19, "Up/Dn Lt/Rt=page Enter=load Esc=back", GRAY);
+        lcd_spi_raise_cs();
+        int c = menu_wait_key();
+        if (c == 0xB1 || c == 0x85 || c == 0x08) return -1;
+        if (c == 0xB5 && sel > 0) sel--;
+        else if (c == 0xB6 && sel < cnt - 1) sel++;
+        else if (c == 0xB4) sel = sel > rows ? sel - rows : 0;
+        else if (c == 0xB7) sel = sel + rows < cnt ? sel + rows : cnt - 1;
+        else if (c == 0x0A || c == 0x0D) return sel;
+        if (sel < top) top = sel;
+        if (sel >= top + rows) top = sel - rows + 1;
+    }
+}
+
+// Returns 1 if loaded (close the menu), 0 if cancelled or failed
+static int load_t64_and_run(const char *path) {
+    t64_file *dir = t64_dir;
+    int cnt = t64_read_dir(path, dir, T64_MAXFILES);
+    if (cnt <= 0) { show_message("Not a readable .T64 tape:", basename_of(path)); return 0; }
+    int i = cnt == 1 ? 0 : t64_choose(path, dir, cnt);
+    if (i < 0) return 0;
+    int end = t64_load(path, dir[i], 0);
+    if (end < 0) { show_message("Could not load from the tape:", dir[i].name); return 0; }
+    t64_mount(path, i + 1);
+    uint16_t addr = dir[i].start;
+    cpu.RAM[0xAE] = end & 0xff; cpu.RAM[0xAF] = (end >> 8) & 0xff;
+    if (addr == 0x0801) {
+        for (int zp = 0x2D; zp <= 0x31; zp += 2) { cpu.RAM[zp] = end & 0xff; cpu.RAM[zp + 1] = (end >> 8) & 0xff; }
+        c64_TypeKeys("RUN\r", 4);
+    } else {
+        char cmd[12];
+        int k = snprintf(cmd, sizeof(cmd), "SYS%u\r", addr);
+        c64_TypeKeys(cmd, k);
+    }
+    return 1;
+}
+
 static bool ask_yes(const char *a, const char *b) {
     mclear();
     mtext(1, 8, a, YELLOW);
@@ -1044,7 +1100,7 @@ static void run_menu(void) {
         mtext(20, 0, "Esc/F5/F10 = back", GRAY);
         int r = 2;
         if (cart_mode) { snprintf(l, sizeof(l), "P  Load file [cart: %.18s]", cart_name()); mtext(1, r++, l); }
-        else mtext(1, r++, "P  Load PRG, cartridge or snapshot");
+        else mtext(1, r++, "P  Load PRG, T64, cart or snapshot");
         snprintf(l, sizeof(l), "8  Drive 8: %-16.16s %s", vdrive_mounted(8) ? basename_of(vdrive_path(8)) : "(folder c64/)",
                  vdrive_mounted(8) ? (vdrive_readonly(8) ? "RO" : "RW") : "");
         mtext(1, r++, l);
@@ -1084,12 +1140,13 @@ static void run_menu(void) {
             char path[160];
             const char *ex[] = {"<Eject cartridge>"};
             int nx = cart_mode ? 1 : 0;
-            int k = browse(" Load PRG, cartridge or snapshot", ".PRG|.CRT|.VSF|.ZIP", ex, nx, prgdir, path, sizeof(path));
+            int k = browse(" Load PRG, T64, cartridge or snapshot", ".PRG|.T64|.CRT|.VSF|.ZIP", ex, nx, prgdir, path, sizeof(path));
             if (k == 0 && nx) { cart_eject(true); done = true; }
             else if (k == nx) {
                 int v = offer_vsf(path, false);
                 if (v == 1) done = true;
                 else if (v == 0) {}
+                else if (t64_is_t64(path)) { if (load_t64_and_run(path)) done = true; }
                 else if (cart_is_crt(path)) {
                     int e = cart_insert(path);
                     if (e == CART_OK) done = true;
