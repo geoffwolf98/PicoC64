@@ -441,7 +441,11 @@ void picoCalc_KeyEvent(int code, bool pressed) {
     uint32_t sc = picocalc2scan(c);
     if (!sc) return;
     if (pcShiftLock && !(sc & 0xff00)) sc |= 0x2000;
-    setKey(sc | pcMods, true);
+    uint32_t mods = pcMods;
+    // PicoC64: Insert is Alt+I on the PicoCalc. The keyboard already turns that into Insert, so
+    // Alt must not also count as C= here: C=+Shift+DEL switched the character set and gave DEL.
+    if (c == 0xD1) mods &= ~0x0800u;
+    setKey(sc | mods, true);
     pcHeld = code;
   } else if (code == pcHeld) {
     pcHeld = -1;

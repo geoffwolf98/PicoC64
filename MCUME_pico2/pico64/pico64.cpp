@@ -789,7 +789,7 @@ static void show_keys(void) {
         {"Brk  (Shift+Esc)", "Shift+RUN/STOP"},
         {"End  (Shift+Del)", "RESTORE"},
         {"Esc + End",        "RUN/STOP+RESTORE"},
-        {"Back / Del",       "INST/DEL"},
+        {"Back/Del, Alt+I",  "DEL, INST"},
         {"Home (Shift+Tab)", "CLR/HOME"},
         {"Caps Lock",        "SHIFT LOCK (toggle)"},
         {"Arrows",           "Cursor keys"},
