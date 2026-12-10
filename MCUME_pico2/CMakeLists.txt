@@ -535,7 +535,7 @@ target_compile_options(${TARGET} PUBLIC -O2)
 if ("${TARGET}" STREQUAL "pico64")
   pico_set_program_name(${TARGET} "PicoC64")
   pico_set_program_description(${TARGET} "C64 emulator for the ClockworkPi PicoCalc (Pico 2 W)")
-  set(PICOC64_VERSION "v60")
+  set(PICOC64_VERSION "v61")
   pico_set_program_version(${TARGET} "${PICOC64_VERSION}")
   target_compile_definitions(${TARGET} PRIVATE PICOC64_VERSION="${PICOC64_VERSION}")
   # Optional parts (GitHub issue #4): -DPICOC64_WIFI=OFF and/or -DPICOC64_BLUETOOTH=OFF

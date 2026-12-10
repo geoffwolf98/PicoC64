@@ -107,8 +107,26 @@ int btpad_bits(void) { return pad_bits; }
 const char *btpad_last_buttons(void) { return last_buttons; }
 const char *btpad_axes(void);
 
+#ifdef BTDIAG
+// Diagnostic builds only (-DBTDIAG): every event is passed to a logger the Bluetooth screen
+// sets, which draws it straight away, so after a hang the screen shows the last one handled.
+void (*btpad_log)(const char *) = nullptr;
+#define BTLOG(...) do { if (btpad_log) { char _l[48]; snprintf(_l, sizeof(_l), __VA_ARGS__); btpad_log(_l); } } while (0)
+static void btlog_event(const char *who, uint8_t packet_type, uint8_t *packet, uint16_t size) {
+    if (!btpad_log || packet_type != HCI_EVENT_PACKET) { if (btpad_log) BTLOG("%s type %02X len %u", who, packet_type, size); return; }
+    uint8_t ev = packet[0];
+    if (ev == 0x6E || ev == 0x13 || ev == 0x0E || ev == 0x0F) return;   // frequent and harmless: skip
+    if (ev == 0x3E || ev == 0xEF || ev == 0xE8 || ev == 0xD8 || ev == 0xEE) BTLOG("%s ev %02X sub %02X len %u", who, ev, size > 2 ? packet[2] : 0, size);
+    else BTLOG("%s ev %02X len %u", who, ev, size);
+}
+#else
+#define BTLOG(...) do {} while (0)
+#define btlog_event(...) do {} while (0)
+#endif
+
 static uint32_t state_since = 0;
 static void set_status(int st, const char *txt) {
+    BTLOG("status: %.36s", txt);
     if (st != state) state_since = to_ms_since_boot(get_absolute_time());
     state = st;
     snprintf(status_text, sizeof(status_text), "%s", txt);
@@ -204,6 +222,7 @@ static void hids_retry(btstack_timer_source_t *) {
     hids_client_connect(le_handle, hids_event, HID_PROTOCOL_MODE_REPORT, &hids_cid);
 }
 static void hids_event(uint8_t packet_type, uint16_t channel, uint8_t *packet, uint16_t size) {
+    btlog_event("HIDS", packet_type, packet, size);
     if (hci_event_packet_get_type(packet) != HCI_EVENT_GATTSERVICE_META) return;
     switch (hci_event_gattservice_meta_get_subevent_code(packet)) {
     case GATTSERVICE_SUBEVENT_HID_SERVICE_CONNECTED:
@@ -249,6 +268,7 @@ static void hids_event(uint8_t packet_type, uint16_t channel, uint8_t *packet, u
 }
 
 static void sm_event(uint8_t packet_type, uint16_t channel, uint8_t *packet, uint16_t size) {
+    btlog_event("SM", packet_type, packet, size);
     if (packet_type != HCI_EVENT_PACKET) return;
     bool go = false;
     switch (hci_event_packet_get_type(packet)) {
@@ -283,6 +303,7 @@ static void scan_stop(void) {
 }
 
 static void scan_timeout(btstack_timer_source_t *) {
+    BTLOG("scan timeout");
     scan_stop();
     if (state == BTP_SCANNING) set_status(BTP_IDLE, "No pad found");
 }
@@ -299,6 +320,7 @@ static void connect_saved(void) {
 }
 
 static void hci_event(uint8_t packet_type, uint16_t channel, uint8_t *packet, uint16_t size) {
+    btlog_event("HCI", packet_type, packet, size);
     if (packet_type != HCI_EVENT_PACKET) return;
     bd_addr_t a;
     switch (hci_event_packet_get_type(packet)) {
@@ -341,7 +363,11 @@ static void hci_event(uint8_t packet_type, uint16_t channel, uint8_t *packet, ui
     }
     case HCI_EVENT_META_GAP:
         if (hci_event_gap_meta_get_subevent_code(packet) != GAP_SUBEVENT_LE_CONNECTION_COMPLETE) break;
-        if (gap_subevent_le_connection_complete_get_status(packet) != ERROR_CODE_SUCCESS) { set_status(BTP_IDLE, "BLE connect failed"); break; }
+        if (gap_subevent_le_connection_complete_get_status(packet) != ERROR_CODE_SUCCESS) {
+            // a reconnect cancelled by P (btpad_pair) ends here too: the search goes on
+            if (state != BTP_SCANNING) set_status(BTP_IDLE, "BLE connect failed");
+            break;
+        }
         le_handle = gap_subevent_le_connection_complete_get_connection_handle(packet);
         hids_retries = 0;
         set_status(BTP_CONNECTING, "Pairing (BLE)...");
@@ -382,7 +408,7 @@ static void hci_event(uint8_t packet_type, uint16_t channel, uint8_t *packet, ui
         case HID_SUBEVENT_CONNECTION_OPENED:
             if (hid_subevent_connection_opened_get_status(packet) != ERROR_CODE_SUCCESS) {
                 hid_cid = 0;
-                set_status(BTP_IDLE, pad.type ? "Pad not reachable" : "Connect failed");
+                if (state != BTP_SCANNING) set_status(BTP_IDLE, pad.type ? "Pad not reachable" : "Connect failed");
                 break;
             }
             hid_cid = hid_subevent_connection_opened_get_hid_cid(packet);
@@ -456,18 +482,39 @@ bool btpad_start(void) {
     return true;
 }
 
-void btpad_pair(void) {
-    if (state == BTP_OFF || state == BTP_STARTING) return;
-    if (hid_cid) hid_host_disconnect(hid_cid);
-    if (le_handle != HCI_CON_HANDLE_INVALID) gap_disconnect(le_handle);
-    memset(&pad, 0, sizeof(pad));
+/* The search starts 0.5 s after P: with the pad switched off, a reconnect attempt is still
+ * pending (BLE: an LE create connection, classic: a page), and starting the inquiry and BLE
+ * scan on top of it stopped the controller answering, which hung PicoCalc. btpad_pair cancels
+ * the attempt first and gives the controller time to finish that. */
+static btstack_timer_source_t pair_timer;
+static void pair_start(btstack_timer_source_t *) {
+    if (state == BTP_OFF) return;
     set_status(BTP_SCANNING, "Searching (put pad in pairing mode)");
+    BTLOG("pair: inquiry start");
     gap_inquiry_start(12);                     // ~15 s classic inquiry
+    BTLOG("pair: BLE scan start");
     gap_set_scan_parameters(0, 48, 48);
     gap_start_scan();                          // BLE scan in parallel
+    BTLOG("pair: started");
     btstack_run_loop_set_timer(&scan_timer, 16000);
     btstack_run_loop_set_timer_handler(&scan_timer, scan_timeout);
     btstack_run_loop_add_timer(&scan_timer);
+}
+
+void btpad_pair(void) {
+    if (state == BTP_OFF || state == BTP_STARTING) return;
+    BTLOG("pair: cancel pending connections");
+    btstack_run_loop_remove_timer(&scan_timer);
+    btstack_run_loop_remove_timer(&pair_timer);
+    scan_stop();                                   // an earlier search, if any
+    gap_connect_cancel();                          // BLE reconnect still in progress
+    if (hid_cid) hid_host_disconnect(hid_cid);     // classic: connected or still paging
+    if (le_handle != HCI_CON_HANDLE_INVALID) gap_disconnect(le_handle);
+    memset(&pad, 0, sizeof(pad));
+    set_status(BTP_SCANNING, "Searching...");
+    btstack_run_loop_set_timer(&pair_timer, 500);
+    btstack_run_loop_set_timer_handler(&pair_timer, pair_start);
+    btstack_run_loop_add_timer(&pair_timer);
 }
 
 void btpad_forget(void) {

@@ -1012,9 +1012,40 @@ static void ftp_screen(void) {
 
 uint32_t stack_free_bytes(void);
 #if PICOC64_BLUETOOTH
+#ifdef BTDIAG
+// Diagnostic build: a rolling log of Bluetooth events in rows 10-17, drawn at once, and a
+// heartbeat with the stack spare in row 18, so a photo after a hang shows where it stopped.
+extern void (*btpad_log)(const char *);
+static int diag_row = 0;
+static void diag_log(const char *t) {
+    static uint32_t n = 0;
+    char l[44];
+    snprintf(l, sizeof(l), "%4lu %-34.34s", (unsigned long)(++n % 10000), t);
+    mtext(0, 10 + diag_row, l, CYAN);
+    diag_row = (diag_row + 1) % 8;
+    mtext(0, 10 + diag_row, "                                        ", BLACK);
+    lcd_spi_raise_cs();
+}
+#endif
 static void bt_screen(void) {
     static char last[260]; last[0] = 0;
+#ifdef BTDIAG
+    btpad_log = diag_log;
+    uint32_t beat = 0;
+#endif
     while (true) {
+#ifdef BTDIAG
+        {
+            uint32_t t = to_ms_since_boot(get_absolute_time());
+            if (t - beat >= 1000) {
+                beat = t;
+                char h[44];
+                snprintf(h, sizeof(h), "alive %5lus  stack spare %4lu  ", (unsigned long)(t / 1000), (unsigned long)stack_free_bytes());
+                mtext(0, 18, h, YELLOW);
+                lcd_spi_raise_cs();
+            }
+        }
+#endif
         char st[48], l1[48];
         { char t[48]; snprintf(t, sizeof(t), "Status: %s", btpad_status()); snprintf(st, sizeof(st), "%-38.38s", t); }
         { char t[48]; snprintf(t, sizeof(t), "Buttons: %s", btpad_last_buttons()); snprintf(l1, sizeof(l1), "%-38.38s", t); }
@@ -1039,10 +1070,12 @@ static void bt_screen(void) {
             mtext(1, 7, bt_enabled ? "O  Bluetooth on   [ON]" : "O  Bluetooth on   [OFF]");
             mtext(1, 8, "P  Pair a new pad (search 15 s)");
             mtext(1, 9, "X  Forget the paired pad");
+#ifndef BTDIAG
             mtext(1, 12, "Pad: D-pad/stick = joystick", GRAY);
             mtext(1, 13, "A/B = fire, X/Y = Space", GRAY);
             mtext(1, 14, "Start = F1, Select = RUN/STOP", GRAY);
             mtext(1, 15, "Port follows the J setting", GRAY);
+#endif
             mtext(0, 19, "Esc = back", GRAY);
             { char sf[24]; snprintf(sf, sizeof(sf), "stack spare %4lu", (unsigned long)stack_free_bytes()); mtext(22, 19, sf, GRAY); }
             lcd_spi_raise_cs();
@@ -1050,7 +1083,12 @@ static void bt_screen(void) {
         int c = menu_pop();
         if (c < 0) { radio_poll(); continue; }
         if (c >= 'A' && c <= 'Z') c += 32;
-        if (c == 0xB1 || c == 0x90 || c == 0x85) { btpad_flush(); break; }
+        if (c == 0xB1 || c == 0x90 || c == 0x85) {
+#ifdef BTDIAG
+            btpad_log = nullptr;
+#endif
+            btpad_flush(); break;
+        }
         if (c == 'o') {
             bt_enabled = !bt_enabled;
             if (bt_enabled) btpad_start(); else btpad_stop();
