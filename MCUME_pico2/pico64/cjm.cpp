@@ -24,6 +24,7 @@ extern "C" {
 }
 
 cjm_t cjm;
+char picoc64_scratch[1024];
 
 void cjm_clear(void) {
     memset(&cjm, 0, sizeof(cjm));
@@ -106,9 +107,9 @@ static bool cjm_try(const char *path) {
         strcpy(dot, ext[i]);
         FIL f;
         if (f_open(&f, p, FA_READ) != FR_OK) continue;
-        static char buf[1024];
+        char *buf = picoc64_scratch;
         UINT n = 0;
-        f_read(&f, buf, sizeof(buf) - 1, &n);
+        f_read(&f, buf, sizeof(picoc64_scratch) - 1, &n);
         f_close(&f);
         buf[n] = 0;
         return cjm_parse(buf, &cjm);

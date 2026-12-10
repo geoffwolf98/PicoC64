@@ -421,7 +421,7 @@ static bool take_screenshot(char *name, int namelen) {
     FIL f; UINT n;
     if (f_open(&f, path, FA_WRITE | FA_CREATE_NEW) != FR_OK) return false;
     bool ok = f_write(&f, h, 54, &n) == FR_OK && n == 54;
-    static uint8_t buf[320 * 3];
+    uint8_t *buf = (uint8_t *)picoc64_scratch;     // one row, 320 * 3 bytes (shared buffer)
     for (int y = FB_HEIGHT - 1; ok && y >= 0; y--) {
         if (!out_count[y]) continue;
         const uint8_t *src = &frame_buffer[out_first[y] * FB_WIDTH * 2];
@@ -789,6 +789,7 @@ static void set_cpu_speed(int m) {
 static bool drive_redraw = false, bredraw_pending = false;
 // last folder of each file browser (P, 8, 9), kept in the settings file across restarts
 static char prgdir[128] = "", d64dir8[128] = "", d64dir9[128] = "";
+static uint32_t dir_hash(const char *d) { uint32_t h = 2166136261u; while (*d) h = (h ^ (uint8_t)*d++) * 16777619u; return h; }
 static bool ntsc_pref = false;               // N in the menu: NTSC C64 (a .cjm can switch for a game)
 
 // ---- power settings
@@ -804,38 +805,39 @@ static void apply_backlights(void) { lcd_bl_req = lcd_levels[lcd_level]; kbd_bl_
 static uint16_t rd_color(const char *d) {
     return strchr(d + 6, 'W') ? RED : (strchr(d + 6, 'R') ? YELLOW : GRAY);
 }
+// the settings are read and written in the shared work buffer (cjm.h); cfg_load starts
+// Bluetooth (which reads config_ftp.conf into that buffer too) only after parsing
 static void cfg_save(void) {
-    FIL f; UINT n; static char b[1024];
-    int k = snprintf(b, sizeof(b), "scale=%d\nbt=%d\ncpu=%d\ntruedrive=%d\nlcd=%d\nkbl=%d\ndim=%d\n", scale_mode,
+    FIL f; UINT n; char *b = picoc64_scratch; const int bsize = sizeof(picoc64_scratch);
+    int k = snprintf(b, bsize, "scale=%d\nbt=%d\ncpu=%d\ntruedrive=%d\nlcd=%d\nkbl=%d\ndim=%d\n", scale_mode,
                      bt_enabled ? 1 : 0, cpu_mode, drive1541_enabled() ? 1 : 0, lcd_level, kbd_level, dim_mode);
-    if (ntsc_pref) k += snprintf(b + k, sizeof(b) - k, "ntsc=1\n");
+    if (ntsc_pref) k += snprintf(b + k, bsize - k, "ntsc=1\n");
     // mounted disk images, so they come back after a reboot
     for (int dev = 8; dev <= 9; dev++)
-        if (vdrive_mounted(dev) && k < (int)sizeof(b) - 1)
-            k += snprintf(b + k, sizeof(b) - k, "d%d%s=%s\n", dev, vdrive_readonly(dev) ? "ro" : "rw", vdrive_path(dev));
+        if (vdrive_mounted(dev) && k < (int)bsize - 1)
+            k += snprintf(b + k, bsize - k, "d%d%s=%s\n", dev, vdrive_readonly(dev) ? "ro" : "rw", vdrive_path(dev));
     // browser folders (only when not the top folder c64/)
     const char *dk[3] = {"dirp=", "dir8=", "dir9="};
     const char *dv[3] = {prgdir, d64dir8, d64dir9};
     for (int i = 0; i < 3; i++)
-        if (dv[i][0] && strcmp(dv[i], ROMSDIR) && k < (int)sizeof(b) - 1)
-            k += snprintf(b + k, sizeof(b) - k, "%s%s\n", dk[i], dv[i]);
-    if (k >= (int)sizeof(b)) k = sizeof(b) - 1;
+        if (dv[i][0] && strcmp(dv[i], ROMSDIR) && k < (int)bsize - 1)
+            k += snprintf(b + k, bsize - k, "%s%s\n", dk[i], dv[i]);
+    if (k >= (int)bsize) k = bsize - 1;
     if (f_open(&f, ROMSDIR "/PICOC64.CFG", FA_CREATE_ALWAYS | FA_WRITE) == FR_OK) { f_write(&f, b, k, &n); f_close(&f); }
 }
 static void cfg_load(void) {
-    FIL f; UINT n; static char b[1024]; memset(b, 0, sizeof(b));
+    FIL f; UINT n; char *b = picoc64_scratch; const int bsize = sizeof(picoc64_scratch); memset(b, 0, bsize);
     bool migrate = false;
     if (f_open(&f, ROMSDIR "/PICOC64.CFG", FA_READ) != FR_OK) {
         if (f_open(&f, ROMSDIR "/CALC64.CFG", FA_READ) != FR_OK) return;
         migrate = true;                                    // settings from the old Calc64 name
     }
-    f_read(&f, b, sizeof(b) - 1, &n); f_close(&f);
+    f_read(&f, b, bsize - 1, &n); f_close(&f);
     const char *p = strstr(b, "scale=");
     if (p) { int m = p[6] - '0'; if (m >= 0 && m < 4) set_scale(m); }
     p = strstr(b, "cpu=");
     if (p) { int m = p[4] - '0'; if (m >= 0 && m < 4 && m != cpu_mode) set_cpu_speed(m); }
-    p = strstr(b, "bt=1");
-    if (p && PICOC64_BLUETOOTH) { bt_enabled = true; btpad_start(); }
+    bool start_bt = strstr(b, "bt=1") && PICOC64_BLUETOOTH;
     for (int dev = 8; dev <= 9; dev++) {             // remount the disk images used last time
         char key[8];
         for (int ro = 1; ro >= 0; ro--) {
@@ -872,6 +874,7 @@ static void cfg_load(void) {
     if ((p = strstr(b, "dim=")) && p[4] >= '0' && p[4] <= '3') dim_mode = p[4] - '0';
     apply_backlights();
     if (migrate) { cfg_save(); f_unlink(ROMSDIR "/CALC64.CFG"); }
+    if (start_bt) { bt_enabled = true; btpad_start(); }    // last: it reuses the buffer
 }
 
 static void show_keys(void) {
@@ -1233,12 +1236,12 @@ static void run_menu(void) {
         switch (c) {
         case 0xB1: case 0x90: case 0x85: done = true; break;
         case 'p': {
-            char path[160], was[128];
-            strcpy(was, prgdir);
+            char path[160];
+            uint32_t was = dir_hash(prgdir);
             const char *ex[] = {"<Eject cartridge>"};
             int nx = cart_mode ? 1 : 0;
             int k = browse(" Load PRG, T64, cartridge or snapshot", ".PRG|.T64|.CRT|.VSF|.ZIP", ex, nx, prgdir, path, sizeof(path));
-            if (strcmp(was, prgdir)) cfg_save();             // remember the folder for next time
+            if (was != dir_hash(prgdir)) cfg_save();             // remember the folder for next time
             if (k == 0 && nx) { cart_eject(true); done = true; }
             else if (k == nx) {
                 int v = offer_vsf(path, false);
@@ -1270,10 +1273,10 @@ static void run_menu(void) {
         }
         case '8': {
             const char *ex[] = {"<Eject: use loose files in c64/>"};
-            char path[160], was[128];
-            strcpy(was, d64dir8);
+            char path[160];
+            uint32_t was = dir_hash(d64dir8);
             int k = browse(" Drive 8 image (read-only)", ".D64|.D81|.G64|.ZIP", ex, 1, d64dir8, path, sizeof(path));
-            if (strcmp(was, d64dir8)) cfg_save();             // remember the folder for next time
+            if (was != dir_hash(d64dir8)) cfg_save();             // remember the folder for next time
             int v = k == 1 ? offer_vsf(path, true) : -1;
             if (v == 1) { done = true; break; }
             if (v == 0) break;
@@ -1290,10 +1293,10 @@ static void run_menu(void) {
         }
         case '9': {
             const char *ex[] = {"<New blank image>", "<Eject>"};
-            char path[160], was[128];
-            strcpy(was, d64dir9);
+            char path[160];
+            uint32_t was = dir_hash(d64dir9);
             int k = browse(" Drive 9 image (writable)", ".D64|.D81|.ZIP", ex, 2, d64dir9, path, sizeof(path));
-            if (strcmp(was, d64dir9)) cfg_save();
+            if (was != dir_hash(d64dir9)) cfg_save();
             int v = k == 2 ? offer_vsf(path, true) : -1;
             if (v == 1) { done = true; break; }
             if (v == 0) break;

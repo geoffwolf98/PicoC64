@@ -51,17 +51,19 @@ static bool cfg_copy(char *dst, size_t size, const char *v, const char *key) {
     return true;
 }
 
+extern char picoc64_scratch[1024];            // cjm.cpp: shared work buffer
 static bool read_config(void) {
     FIL f;
-    static char buf[1024];
+    char *buf = picoc64_scratch;
+    const UINT bufsize = sizeof(picoc64_scratch);
     UINT n = 0;
     cfg_ssid[0] = cfg_pass[0] = cfg_user[0] = cfg_upass[0] = cfg_country[0] = 0;
     if (f_open(&f, "/config_ftp.conf", FA_READ) != FR_OK) {
         snprintf(status_line, sizeof(status_line), "No /config_ftp.conf (ssid=...)");
         return false;
     }
-    f_read(&f, buf, sizeof(buf) - 1, &n);
-    bool big = f_size(&f) > sizeof(buf) - 1;
+    f_read(&f, buf, bufsize - 1, &n);
+    bool big = f_size(&f) > bufsize - 1;
     f_close(&f);
     if (big) { snprintf(status_line, sizeof(status_line), "config_ftp.conf too big (1 KB max)"); return false; }
     buf[n] = 0;

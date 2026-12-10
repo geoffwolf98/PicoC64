@@ -36,4 +36,9 @@ bool cjm_load_for(const char *game_path, const char *zip_path);
 void cjm_clear(void);
 bool cjm_parse(const char *text, cjm_t *out);   // for tests
 const char *cjm_summary(void);                  // e.g. "NTSC, port 1, true drive"
+
+// PicoC64: one 1 KB work buffer shared by short, never nested jobs on core 0 (reading a .cjm,
+// reading config_ftp.conf, a screenshot row), instead of a static buffer each: the heap and
+// the Bluetooth stack need that RAM.
+extern char picoc64_scratch[1024];
 #endif
