@@ -85,6 +85,20 @@ uint8_t r_cia2(uint32_t address)	{ return cia2_read(address); }
 // PicoC64: cartridge ROM (cart.cpp sets these; ROML at $8000, ROMH at $A000 or $E000)
 uint8_t *cart_lo = nullptr, *cart_hi = nullptr;
 uint8_t cart_mode = 0;              // CART_NONE / CART_8K / CART_16K / CART_ULTIMAX (cart.h)
+void pla_cart_changed(void);
+uint8_t cart_hw = 0;                // CART_HW_PLAIN / CART_HW_SIMONS (cart.h)
+uint8_t cart_boot = 0;              // cart_mode after a reset
+static void cart_set_mode(uint8_t m) {
+	if (cart_mode == m) return;
+	cart_mode = m;
+	cpu._exrom = (m == 1 || m == 2) ? 0 : 1;
+	cpu._game = (m == 2 || m == 3) ? 0 : 1;
+	pla_cart_changed();
+}
+// Simons' BASIC (.CRT type 4): reading IO1 ($DE00-$DEFF) switches to 8K (ROML only),
+// writing it switches to 16K (ROML and ROMH), as in VICE.
+static uint8_t r_simon(uint32_t address) { cart_set_mode(1); return 0xFF; }
+static void w_simon(uint32_t address, uint8_t value) { cart_set_mode(2); }
 uint8_t r_crtL(uint32_t address)	{ return cart_lo[address & 0x1fff]; } //Cartrige Low ($8000) 
 uint8_t r_crtH(uint32_t address)	{ return cart_hi[address & 0x1fff]; } 
 uint8_t r_nul(uint32_t address)		{ return 0;} //No RAM for Ultimax-cartrige
@@ -126,6 +140,7 @@ static void pla_cart_map(uint8_t cfg) {
 				for (int p = 0xA0; p < 0xC0; p++) cart_r[p] = H ? r_crtH : r_ram;
 				if (L && !H && !C) for (int p = 0xD0; p < 0xE0; p++) { cart_r[p] = r_ram; cart_w[p] = w_ram; }
 			}
+			if (cart_hw == 1 && cart_r[0xD0] == r_vic) { cart_r[0xDE] = r_simon; cart_w[0xDE] = w_simon; }   // CART_HW_SIMONS, I/O visible
 		}
 	}
 	cpu.plamap_r = (rarray_t*)&cart_r;
@@ -603,6 +618,7 @@ void resetPLA(void) {
 	cpu.RAM[1] = 0x1F;	
 
 // PicoC64: EXROM/GAME follow the cartridge (cart.cpp); the PLA tables follow the port
+	if (cart_hw) cart_mode = cart_boot;       // banked cartridges start in their power-on mode
 	cpu._exrom = (cart_mode == 1 || cart_mode == 2) ? 0 : 1;
 	cpu._game = (cart_mode == 2 || cart_mode == 3) ? 0 : 1;
 	cart_cfg = -1;

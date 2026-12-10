@@ -27,7 +27,7 @@ PicoC64 stands on the work of many people. Thank you all.
 | [reSID](http://www.zimmers.net/anonftp/pub/cbm/crossplatform/emulators/resid/) | Dag Lem | GPL v2 or later | SID sound (`reSID/`) |
 | reSID adaptation for Teensy | Frank Bösing | GPL v3 or later | `reSID.cpp`, `reSID.h` |
 | [Frodo 4](https://github.com/cebix/frodo4) | Christian Bauer | GPL v2 or later | true 1541 drive: 6502, 6522 VIA and GCR code, ROM patches (`drive1541.cpp`, `d1541_emulline.h`, `d1541_via.h`); the cycle-exact 6526 CIA core (`cia1.cpp`, `cia1.h`) and the CPU interrupt timing rules |
-| [VICE](https://vice-emu.sourceforge.io/) | The VICE Team | GPL v2 or later | reference for the virtual drive's behaviour (status messages, directory format, block commands) in `vdrive.cpp`, the snapshot (.vsf) file and module layouts read by `vsf.cpp`, the cartridge (.crt) file format read by `cart.cpp`, and the handling of wrong end addresses in .t64 files in `t64.cpp` |
+| [VICE](https://vice-emu.sourceforge.io/) | The VICE Team | GPL v2 or later | reference for the virtual drive's behaviour (status messages, directory format, block commands) in `vdrive.cpp`, the snapshot (.vsf) file and module layouts read by `vsf.cpp`, the cartridge (.crt) file format read by `cart.cpp` and the Simons' BASIC banking in `pla.cpp`, and the handling of wrong end addresses in .t64 files in `t64.cpp` |
 | [simimod](https://github.com/geoffwolf98/simimod) | geoffwolf98 | 0BSD | deflate decoder for .zip support (`zipfile.cpp`), made streaming |
 | [puff](https://github.com/madler/zlib/tree/develop/contrib/puff) | Mark Adler | zlib licence | the deflate decoder simimod's is altered from |
 | [Raspberry Pi Pico SDK](https://github.com/raspberrypi/pico-sdk) | Raspberry Pi Ltd | BSD 3-clause | hardware support |

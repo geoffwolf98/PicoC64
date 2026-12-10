@@ -16,7 +16,7 @@ for credits and licences.
   LOAD, SAVE, SEQ files and block commands are supported.
 - True 1541 drive emulation, ported from Frodo, for fastloaders. G64 images work too.
 - Cartridges (.crt) from F10 > P: plain 8K, 16K and Ultimax cartridges (type 0), e.g.
-  International Soccer. F10 > P > Eject cartridge takes it out. While a cartridge is in, the
+  International Soccer, and Simons' BASIC (type 4). F10 > P > Eject cartridge takes it out. While a cartridge is in, the
   true drive is off (its ROM buffer holds the cartridge); the virtual drives still work.
   Bank-switched types (Ocean, Magic Desk, EasyFlash) are not supported yet.
 - Screenshots: Ctrl+F10 saves the C64 picture (320x240, unscaled) as a BMP in c64/shots/.

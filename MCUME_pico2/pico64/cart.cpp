@@ -65,6 +65,7 @@ static void restore_1541(void) {
 void cart_eject(bool reset) {
     if (!cart_mode) return;
     cart_mode = 0;
+    cart_hw = CART_HW_PLAIN;
     cart_lo = cart_hi = nullptr;
     name[0] = 0;
     restore_1541();
@@ -82,13 +83,17 @@ int cart_insert(const char *path) {
     uint32_t hlen = be32(h + 0x10);
     last_type = be16(h + 0x16);
     uint8_t exrom = h[0x18], game = h[0x19];
-    if (last_type != 0) { f_close(&f); return CART_ERR_TYPE; }
-    uint8_t mode = !exrom ? (game ? CART_8K : CART_16K) : (!game ? CART_ULTIMAX : CART_NONE);
+    // type 0: plain ROM; type 4: Simons' BASIC (16 KB, IO1 switches 8K/16K, starts in 16K)
+    if (last_type != 0 && last_type != 4) { f_close(&f); return CART_ERR_TYPE; }
+    uint8_t hw = last_type == 4 ? CART_HW_SIMONS : CART_HW_PLAIN;
+    uint8_t mode = hw == CART_HW_SIMONS ? CART_16K
+                 : !exrom ? (game ? CART_8K : CART_16K) : (!game ? CART_ULTIMAX : CART_NONE);
     if (mode == CART_NONE) { f_close(&f); return CART_ERR_MODE; }
 
     // from here on the 1541 ROM is overwritten
     bool had = cart_mode != 0;
     cart_mode = 0;
+    cart_hw = CART_HW_PLAIN;
     pla_cart_changed();                         // nothing reads the buffer while it fills
     if (drive1541_enabled()) drive1541_enable(false);
     d1541_rom_loaded = false;
@@ -105,7 +110,7 @@ int cart_insert(const char *path) {
         uint16_t bank = be16(c + 10), addr = be16(c + 12), size = be16(c + 14);
         if (plen < 16) { err = CART_ERR_CHIP; break; }
         pos += plen;
-        if (bank != 0) continue;                // type 0 has one bank
+        if (bank != 0) continue;                // types 0 and 4 have one bank
         uint8_t *dst = nullptr; bool mirror = false;
         if (addr == 0x8000 && (size == 0x2000 || size == 0x4000)) dst = lo;   // 16 KB runs on into ROMH
         else if (addr == 0x8000 && size == 0x1000) { dst = lo; mirror = true; }
@@ -128,6 +133,8 @@ int cart_insert(const char *path) {
     for (int i = 31; i >= 0 && (name[i] == ' ' || name[i] == 0); i--) name[i] = 0;
     cart_lo = lo;
     cart_hi = hi;
+    cart_hw = hw;
+    cart_boot = mode;
     cart_mode = mode;
     pla_cart_changed();
     c64_HardReset();

@@ -12,6 +12,9 @@ enum { CART_NONE = 0, CART_8K = 1, CART_16K = 2, CART_ULTIMAX = 3 };
 
 extern uint8_t cart_mode;          // pla.cpp
 extern uint8_t *cart_lo, *cart_hi; // pla.cpp: ROML, ROMH (8 KB each)
+enum { CART_HW_PLAIN = 0, CART_HW_SIMONS = 1 };
+extern uint8_t cart_hw;            // pla.cpp: banking hardware on the cartridge
+extern uint8_t cart_boot;          // pla.cpp: cart_mode after a reset
 
 enum { CART_OK = 0, CART_ERR_OPEN, CART_ERR_HEADER, CART_ERR_TYPE, CART_ERR_CHIP, CART_ERR_MODE };
 
