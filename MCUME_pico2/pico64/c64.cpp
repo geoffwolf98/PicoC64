@@ -554,6 +554,17 @@ void c64_ColdReset(void) {
   cpu_reset();
 }
 
+void c64_HardReset(void);
+// PicoC64: PAL or NTSC C64 (VIC timing and SID clock), then a hard reset so the KERNAL
+// sees the new machine (it tells PAL from NTSC by the number of raster lines, $02A6)
+void c64_SetNTSC(bool on, bool reset) {
+  vic_set_ntsc(on);
+#ifdef HAS_SND
+  playSID.setClock(on ? 1022727.0f : 985248.0f);
+#endif
+  if (reset) c64_HardReset();
+}
+
 // PicoC64: as at power on (a cartridge going in or out): RAM, the PLA, CIAs, VIC, SID and the CPU
 void c64_HardReset(void) {
   resetPLA();

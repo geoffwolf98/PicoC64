@@ -25,6 +25,7 @@ extern "C" {
 #include "ftpserver.h"
 #include "radio.h"
 #include "btpad.h"
+#include "cjm.h"
 #include "savestate.h"
 #include "vsf.h"
 #include "cart.h"
@@ -516,8 +517,10 @@ static void scan_files(const char *dir, const char *ext) {
 // or nextras when a file was chosen (full path in out). curdir is kept per picker.
 static void show_message(const char *a, const char *b);
 void roms_missing_screen(int missing);
+static char browse_zip[160];          // the zip the last chosen file was unzipped from, or ""
 static int browse(const char *title, const char *ext, const char **extras, int nextras,
                   char *curdir, char *out, int outlen) {
+    browse_zip[0] = 0;
     if (!curdir[0]) strcpy(curdir, ROMSDIR);
     static char zipname[160];                       // inside this .zip, or ""
     zipname[0] = 0;
@@ -593,6 +596,7 @@ static int browse(const char *title, const char *ext, const char **extras, int n
                         if (r) { show_message("Could not unzip", basename_of(entry)); reload = true; continue; }
                     }
                     snprintf(out, outlen, "%s", dst);
+                    snprintf(browse_zip, sizeof(browse_zip), "%s", zipname);
                     return nextras;
                 }
                 if (!fisdir[e] && is_zip(fnames[e])) {
@@ -699,13 +703,17 @@ static int t64_choose(const char *path, t64_file *dir, int cnt) {
     }
 }
 
-// Returns 1 if loaded (close the menu), 0 if cancelled or failed
-static int load_t64_and_run(const char *path) {
+// pick a file on the tape: its index, or -1 (cancelled or unreadable)
+static int t64_pick(const char *path) {
     t64_file *dir = t64_dir;
     int cnt = t64_read_dir(path, dir, T64_MAXFILES);
-    if (cnt <= 0) { show_message("Not a readable .T64 tape:", basename_of(path)); return 0; }
-    int i = cnt == 1 ? 0 : t64_choose(path, dir, cnt);
-    if (i < 0) return 0;
+    if (cnt <= 0) { show_message("Not a readable .T64 tape:", basename_of(path)); return -1; }
+    return cnt == 1 ? 0 : t64_choose(path, dir, cnt);
+}
+
+// load file i of the tape (t64_pick read the directory) and RUN/SYS it. Returns 1 if loaded.
+static int load_t64_index(const char *path, int i) {
+    t64_file *dir = t64_dir;
     int end = t64_load(path, dir[i], 0);
     if (end < 0) { show_message("Could not load from the tape:", dir[i].name); return 0; }
     t64_mount(path, i + 1);
@@ -779,6 +787,9 @@ static void set_cpu_speed(int m) {
 
 // ---- settings file: c64/PICOC64.CFG
 static bool drive_redraw = false, bredraw_pending = false;
+// last folder of each file browser (P, 8, 9), kept in the settings file across restarts
+static char prgdir[128] = "", d64dir8[128] = "", d64dir9[128] = "";
+static bool ntsc_pref = false;               // N in the menu: NTSC C64 (a .cjm can switch for a game)
 
 // ---- power settings
 static const int lcd_levels[5] = {255, 180, 110, 60, 25};
@@ -794,18 +805,25 @@ static uint16_t rd_color(const char *d) {
     return strchr(d + 6, 'W') ? RED : (strchr(d + 6, 'R') ? YELLOW : GRAY);
 }
 static void cfg_save(void) {
-    FIL f; UINT n; static char b[480];
+    FIL f; UINT n; static char b[1024];
     int k = snprintf(b, sizeof(b), "scale=%d\nbt=%d\ncpu=%d\ntruedrive=%d\nlcd=%d\nkbl=%d\ndim=%d\n", scale_mode,
                      bt_enabled ? 1 : 0, cpu_mode, drive1541_enabled() ? 1 : 0, lcd_level, kbd_level, dim_mode);
+    if (ntsc_pref) k += snprintf(b + k, sizeof(b) - k, "ntsc=1\n");
     // mounted disk images, so they come back after a reboot
     for (int dev = 8; dev <= 9; dev++)
         if (vdrive_mounted(dev) && k < (int)sizeof(b) - 1)
             k += snprintf(b + k, sizeof(b) - k, "d%d%s=%s\n", dev, vdrive_readonly(dev) ? "ro" : "rw", vdrive_path(dev));
+    // browser folders (only when not the top folder c64/)
+    const char *dk[3] = {"dirp=", "dir8=", "dir9="};
+    const char *dv[3] = {prgdir, d64dir8, d64dir9};
+    for (int i = 0; i < 3; i++)
+        if (dv[i][0] && strcmp(dv[i], ROMSDIR) && k < (int)sizeof(b) - 1)
+            k += snprintf(b + k, sizeof(b) - k, "%s%s\n", dk[i], dv[i]);
     if (k >= (int)sizeof(b)) k = sizeof(b) - 1;
     if (f_open(&f, ROMSDIR "/PICOC64.CFG", FA_CREATE_ALWAYS | FA_WRITE) == FR_OK) { f_write(&f, b, k, &n); f_close(&f); }
 }
 static void cfg_load(void) {
-    FIL f; UINT n; static char b[480]; memset(b, 0, sizeof(b));
+    FIL f; UINT n; static char b[1024]; memset(b, 0, sizeof(b));
     bool migrate = false;
     if (f_open(&f, ROMSDIR "/PICOC64.CFG", FA_READ) != FR_OK) {
         if (f_open(&f, ROMSDIR "/CALC64.CFG", FA_READ) != FR_OK) return;
@@ -817,7 +835,7 @@ static void cfg_load(void) {
     p = strstr(b, "cpu=");
     if (p) { int m = p[4] - '0'; if (m >= 0 && m < 4 && m != cpu_mode) set_cpu_speed(m); }
     p = strstr(b, "bt=1");
-    if (p) { bt_enabled = true; btpad_start(); }
+    if (p && PICOC64_BLUETOOTH) { bt_enabled = true; btpad_start(); }
     for (int dev = 8; dev <= 9; dev++) {             // remount the disk images used last time
         char key[8];
         for (int ro = 1; ro >= 0; ro--) {
@@ -831,7 +849,24 @@ static void cfg_load(void) {
             if (path[0]) vdrive_mount(dev, path, ro);
         }
     }
+    {   // browser folders: used only if still there and inside c64/
+        const char *dk[3] = {"dirp=", "dir8=", "dir9="};
+        char *dv[3] = {prgdir, d64dir8, d64dir9};
+        for (int i = 0; i < 3; i++) {
+            const char *q = strstr(b, dk[i]);
+            if (!q) continue;
+            q += 5;
+            char d[128]; int j = 0;
+            while (q[j] && q[j] != '\n' && q[j] != '\r' && j < (int)sizeof(d) - 1) { d[j] = q[j]; j++; }
+            d[j] = 0;
+            FILINFO fi;
+            size_t rl = strlen(ROMSDIR);
+            if (!strncmp(d, ROMSDIR "/", rl + 1) && !strstr(d, "/..") && f_stat(d, &fi) == FR_OK && (fi.fattrib & AM_DIR))
+                strcpy(dv[i], d);
+        }
+    }
     if (strstr(b, "truedrive=1")) drive1541_enable(true);
+    if (strstr(b, "ntsc=1")) { ntsc_pref = true; c64_SetNTSC(true, true); }
     if ((p = strstr(b, "lcd=")) && p[4] >= '0' && p[4] <= '4') lcd_level = p[4] - '0';
     if ((p = strstr(b, "kbl=")) && p[4] >= '0' && p[4] <= '2') kbd_level = p[4] - '0';
     if ((p = strstr(b, "dim=")) && p[4] >= '0' && p[4] <= '3') dim_mode = p[4] - '0';
@@ -880,10 +915,16 @@ static void show_keys(void) {
         "6502 core: Mike Chambers",
         "reSID: Dag Lem",
         "1541 drive, CIAs: Frodo 4, Christian Bauer",
+#if PICOC64_BLUETOOTH
         "BTstack: BlueKitchen GmbH",
+#endif
+#if PICOC64_RADIO
         "cyw43 driver: George Robotics",
+#endif
         "Pico SDK: Raspberry Pi Ltd",
+#if PICOC64_WIFI
         "lwIP: A. Dunkels & contributors",
+#endif
         "FatFs: ChaN",
         "uf2loader: pelrun",
         "C64/1541 ROMs: Commodore",
@@ -897,13 +938,14 @@ static void show_keys(void) {
     menu_wait_key();
 }
 
+#if PICOC64_WIFI
 static void ftp_screen(void) {
     mclear();
     mtext(0, 0, " FTP server", YELLOW);
     mtext(1, 2, "Starting Wi-Fi...", WHITE);
     lcd_spi_raise_cs();
     if (!radio_init()) { show_message("Wi-Fi chip did not start", ""); return; }
-    if (ftp_start() < 0) { show_message("FTP not started:", ftp_status()); return; }
+    if (ftp_start() < 0) { show_message("FTP not started:", ftp_status()); if (!btpad_started()) radio_off(); return; }
     char last_s[48] = "", last_c[48] = "", last_l[48] = "";
     uint64_t t0 = time_us_64();
     bool listening = false;
@@ -911,8 +953,29 @@ static void ftp_screen(void) {
         int r = ftp_poll();
         if (r == 1) listening = true;
         if (r < 0 || (!listening && time_us_64() - t0 > 50000000)) {   // ftp_poll retries for 45 s
+            char st[48];
+            snprintf(st, sizeof(st), "%s", r < 0 ? ftp_status() : "timed out after 50 s");
             ftp_stop();
-            show_message("Wi-Fi failed:", r < 0 ? ftp_status() : "timed out after 30 s");
+            if (!btpad_started()) radio_off();
+            // Reminder (GitHub issue #2): without country=, channels 12 and 13 are never scanned
+            mclear();
+            mtext(1, 3, "Wi-Fi failed:", YELLOW);
+            mtext(1, 5, st, WHITE);
+            if (ftp_country()[0]) {
+                char c[44]; snprintf(c, sizeof(c), "Wi-Fi region: country=%s", ftp_country());
+                mtext(1, 8, c, GRAY);
+                mtext(1, 9, "Check ssid= and password= in", GRAY);
+                mtext(1, 10, "/config_ftp.conf", GRAY);
+            } else if (!strstr(st, "password") && !strstr(st, "config") && !strstr(st, "ssid") && !strstr(st, "country")) {
+                mtext(1, 8, "No country= in /config_ftp.conf, so", YELLOW);
+                mtext(1, 9, "only Wi-Fi channels 1-11 are used.", YELLOW);
+                mtext(1, 10, "If your router is on channel 12 or 13", WHITE);
+                mtext(1, 11, "add your country, e.g. country=GB", WHITE);
+                mtext(1, 12, "(then restart PicoC64: R in the menu)", GRAY);
+            }
+            mtext(1, 15, "Press any key", GRAY);
+            lcd_spi_raise_cs();
+            menu_wait_key();
             return;
         }
         if (strcmp(last_s, ftp_status()) || strcmp(last_c, ftp_client()) || strcmp(last_l, ftp_last())) {
@@ -926,6 +989,12 @@ static void ftp_screen(void) {
             }
             mtext(1, 9, last_c, CYAN);
             mtext(1, 11, last_l, WHITE);
+            {
+                char c[44];
+                if (ftp_country()[0]) snprintf(c, sizeof(c), "Wi-Fi region: %s", ftp_country());
+                else snprintf(c, sizeof(c), "Wi-Fi region: worldwide (ch 1-11)");
+                mtext(1, 17, c, GRAY);
+            }
             mtext(0, 19, "Esc = stop FTP and return", GRAY);
             lcd_spi_raise_cs();
         }
@@ -936,7 +1005,10 @@ static void ftp_screen(void) {
     if (!btpad_started()) radio_off();                    // Wi-Fi chip fully off again
 }
 
+#endif
+
 uint32_t stack_free_bytes(void);
+#if PICOC64_BLUETOOTH
 static void bt_screen(void) {
     static char last[260]; last[0] = 0;
     while (true) {
@@ -988,6 +1060,8 @@ static void bt_screen(void) {
 
 // Turn the PicoCalc off: keyboard BIOS 1.4+ register 0x0E (write 0x8E, delay in seconds),
 // as in simimod's Shift+O. Settings and pairing data are written to the SD card first.
+#endif
+
 static void power_off(void) {
     cfg_save();
     btpad_flush();
@@ -1083,6 +1157,25 @@ static bool state_screen(bool save) {
     }
 }
 
+// ---- THEC64 .cjm next to the game just loaded or mounted (cjm.cpp)
+static char overlay_msg[44] = "";                 // shown over the picture for a moment
+// true if the .cjm for path asks for the other video standard (PAL/NTSC) than now
+static bool cjm_video_differs(const char *path) {
+    cjm_load_for(path, browse_zip);
+    return cjm.loaded && cjm.video >= 0 && (cjm.video == 1) != vic_ntsc;
+}
+// load waiting for the C64 to restart after a PAL/NTSC switch (the KERNAL clears RAM)
+static char defer_path[160];
+static int defer_kind = 0, defer_idx = 0, defer_frames = 0;   // kind: 1 PRG, 2 T64 file
+static void cjm_apply(const char *path) {
+    cjm_load_for(path, browse_zip);
+    if (!cjm.loaded) return;
+    if (cjm.video >= 0 && (cjm.video == 1) != vic_ntsc) c64_SetNTSC(cjm.video == 1, true);   // e.g. disk in drive 8
+    if (cjm.port && joyMode) joyMode = cjm.port == 1 ? 2 : 1;     // keyboard joystick in that port
+    if (cjm.accuratedisk && !cart_mode && d1541_rom_loaded && !drive1541_enabled()) drive1541_enable(true);
+    snprintf(overlay_msg, sizeof(overlay_msg), " %s ", cjm_summary());
+}
+
 static void run_menu(void) {
     inMenu = true;
     picoCalc_ReleaseAll();
@@ -1118,11 +1211,15 @@ static void run_menu(void) {
         mtext(1, r++, l);
         snprintf(l, sizeof(l), "S  Screen scale  [%s]", scales[scale_mode].name);
         mtext(1, r++, l);
-        snprintf(l, sizeof(l), "U  CPU speed     [%s]", cpu_name[cpu_mode]);
-        mtext(1, r++, l);
+        snprintf(l, sizeof(l), "N  C64 video     [%s]", vic_ntsc ? "NTSC 60 Hz" : "PAL 50 Hz");
+        mtext(1, r++, l);                                    // (CPU speed: U, also under E)
+#if PICOC64_BLUETOOTH
         snprintf(l, sizeof(l), "B  Bluetooth pad [%.20s]", bt_enabled ? btpad_status() : "off");
         mtext(1, r++, l);
+#endif
+#if PICOC64_WIFI
         mtext(1, r++, "F  FTP server (Wi-Fi)");
+#endif
         mtext(1, r++, "K  Key reference and credits");
         mtext(1, r++, "C  C64 cold reset");
         mtext(1, r++, "R  Restart emulator");
@@ -1136,37 +1233,53 @@ static void run_menu(void) {
         switch (c) {
         case 0xB1: case 0x90: case 0x85: done = true; break;
         case 'p': {
-            static char prgdir[128] = "";
-            char path[160];
+            char path[160], was[128];
+            strcpy(was, prgdir);
             const char *ex[] = {"<Eject cartridge>"};
             int nx = cart_mode ? 1 : 0;
             int k = browse(" Load PRG, T64, cartridge or snapshot", ".PRG|.T64|.CRT|.VSF|.ZIP", ex, nx, prgdir, path, sizeof(path));
+            if (strcmp(was, prgdir)) cfg_save();             // remember the folder for next time
             if (k == 0 && nx) { cart_eject(true); done = true; }
             else if (k == nx) {
                 int v = offer_vsf(path, false);
                 if (v == 1) done = true;
                 else if (v == 0) {}
                 else if (cart_is_crt(path)) {
+                    if (cjm_video_differs(path)) c64_SetNTSC(cjm.video == 1, false);   // cart_insert resets
                     int e = cart_insert(path);
-                    if (e == CART_OK) done = true;
+                    if (e == CART_OK) { cjm_apply(path); done = true; }
                     else show_message("Cartridge not loaded:", cart_error(e));
                 }
-                else if (t64_is_t64(path)) { if (load_t64_and_run(path)) done = true; }
-                else if (load_prg_and_run(path)) done = true;
+                else if (t64_is_t64(path)) {
+                    int i = t64_pick(path);
+                    if (i >= 0 && cjm_video_differs(path)) {           // switch, load once restarted
+                        c64_SetNTSC(cjm.video == 1, true);
+                        snprintf(defer_path, sizeof(defer_path), "%s", path);
+                        defer_kind = 2; defer_idx = i; defer_frames = 600; done = true;
+                    } else if (i >= 0 && load_t64_index(path, i)) { cjm_apply(path); done = true; }
+                }
+                else if (cjm_video_differs(path)) {
+                    c64_SetNTSC(cjm.video == 1, true);
+                    snprintf(defer_path, sizeof(defer_path), "%s", path);
+                    defer_kind = 1; defer_frames = 600; done = true;
+                }
+                else if (load_prg_and_run(path)) { cjm_apply(path); done = true; }
                 else show_message("Could not load", basename_of(path));
             }
             break;
         }
         case '8': {
-            static char d64dir8[128] = "";
             const char *ex[] = {"<Eject: use loose files in c64/>"};
-            char path[160];
+            char path[160], was[128];
+            strcpy(was, d64dir8);
             int k = browse(" Drive 8 image (read-only)", ".D64|.D81|.G64|.ZIP", ex, 1, d64dir8, path, sizeof(path));
+            if (strcmp(was, d64dir8)) cfg_save();             // remember the folder for next time
             int v = k == 1 ? offer_vsf(path, true) : -1;
             if (v == 1) { done = true; break; }
             if (v == 0) break;
             if (k == 0) vdrive_eject(8);
             else if (k == 1 && !vdrive_mount(8, path, true)) show_message("Could not mount", basename_of(path));
+            else if (k == 1) cjm_apply(path);
             else if (k == 1 && vdrive_is_g64(8) && !drive1541_enabled()) {
                 drive1541_enable(true);                    // a G64 can only be read by the true drive
                 show_message(drive1541_enabled() ? "G64: true drive switched on" : "G64 needs the 1541 ROM:",
@@ -1176,10 +1289,11 @@ static void run_menu(void) {
             break;
         }
         case '9': {
-            static char d64dir9[128] = "";
             const char *ex[] = {"<New blank image>", "<Eject>"};
-            char path[160];
+            char path[160], was[128];
+            strcpy(was, d64dir9);
             int k = browse(" Drive 9 image (writable)", ".D64|.D81|.ZIP", ex, 2, d64dir9, path, sizeof(path));
+            if (strcmp(was, d64dir9)) cfg_save();
             int v = k == 2 ? offer_vsf(path, true) : -1;
             if (v == 1) { done = true; break; }
             if (v == 0) break;
@@ -1212,12 +1326,25 @@ static void run_menu(void) {
             drive1541_enable(!drive1541_enabled()); cfg_save(); break;
         case 'k': show_keys(); break;
         case 'e': power_screen(); break;
+#if PICOC64_WIFI
         case 'f': ftp_screen(); break;
+#endif
+#if PICOC64_BLUETOOTH
         case 'b': bt_screen(); break;
+#endif
         case 'v': state_screen(true); break;
         case 'l': if (state_screen(false)) done = true; break;
         case 's': set_scale((scale_mode + 1) % 4); cfg_save(); break;
         case 'u': set_cpu_speed((cpu_mode + 1) % 4); cfg_save(); break;
+        case 'n':
+            if (ask_yes(vic_ntsc ? "Switch to a PAL C64 (50 Hz)?" : "Switch to an NTSC C64 (60 Hz)?",
+                        "The C64 restarts (disks stay in)")) {
+                c64_SetNTSC(!vic_ntsc, true);
+                ntsc_pref = vic_ntsc;
+                cfg_save();
+                done = true;
+            }
+            break;
         case 'j': joyMode = (joyMode + 1) % 3; break;
         case 't': turbo = !turbo; break;
         case 'c': c64_ColdReset(); done = true; break;
@@ -1256,19 +1383,31 @@ void emu_DrawVsync(void)
     }
     {   // Bluetooth pad -> joystick bits + a few keys
         int b = btpad_bits();
-        bool p1 = (joyMode == 2);
+        // port: the J menu setting; in keyboard mode the pad uses port 2, or a .cjm's port
+        bool p1 = (joyMode == 2) || (joyMode == 0 && cjm.port == 1);
         int m = 0;
         if (b & BTP_UP)    m |= p1 ? MASK_JOY1_UP    : MASK_JOY2_UP;
         if (b & BTP_DOWN)  m |= p1 ? MASK_JOY1_DOWN  : MASK_JOY2_DOWN;
         if (b & BTP_LEFT)  m |= p1 ? MASK_JOY1_LEFT  : MASK_JOY2_LEFT;
         if (b & BTP_RIGHT) m |= p1 ? MASK_JOY1_RIGHT : MASK_JOY2_RIGHT;
         if (b & BTP_FIRE)  m |= p1 ? MASK_JOY1_BTN   : MASK_JOY2_BTN;
-        if (m != bt_mask) { bt_mask = m; emu_SetPad(joyBits | bt_mask); last_input_ms = to_ms_since_boot(get_absolute_time()); }
+        // extra buttons: B, X/Y, Start, Select. Without a .cjm: fire, Space, F1, RUN/STOP.
+        // With one, the THEC64 positions right fire (6), left triangle (7), A (10) and C (12).
+        static const int xbit[4] = {BTP_FIRE2, BTP_SPACE, BTP_F1, BTP_RUNSTOP};
+        static const int xpos[4] = {5, 6, 9, 11};
+        static const uint16_t xdef[4] = {CJM_JF, CJM_KEY(0x20), CJM_KEY(0x81), CJM_KEY(0xB1)};
+        static const int jmask[2][6] = {{0, MASK_JOY2_UP, MASK_JOY2_DOWN, MASK_JOY2_LEFT, MASK_JOY2_RIGHT, MASK_JOY2_BTN},
+                                        {0, MASK_JOY1_UP, MASK_JOY1_DOWN, MASK_JOY1_LEFT, MASK_JOY1_RIGHT, MASK_JOY1_BTN}};
         static int lastb = 0;
-        int ch = (b ^ lastb) & (BTP_SPACE | BTP_F1 | BTP_RUNSTOP);
-        if (ch & BTP_SPACE)   picoCalc_KeyEvent(0x20, b & BTP_SPACE);
-        if (ch & BTP_F1)      picoCalc_KeyEvent(0x81, b & BTP_F1);
-        if (ch & BTP_RUNSTOP) picoCalc_KeyEvent(0xB1, b & BTP_RUNSTOP);
+        static uint16_t held[4];                  // the key each extra button pressed, for its release
+        for (int i = 0; i < 4; i++) {
+            uint16_t a = cjm.have_map ? cjm.map[xpos[i]] : xdef[i];
+            bool on = b & xbit[i];
+            if (!CJM_IS_KEY(a)) { if (on && a) m |= jmask[p1][a]; }
+            if (on && !(lastb & xbit[i]) && CJM_IS_KEY(a)) { held[i] = a; picoCalc_KeyEvent(a & 0xff, true); }
+            if (!on && (lastb & xbit[i]) && held[i]) { picoCalc_KeyEvent(held[i] & 0xff, false); held[i] = 0; }
+        }
+        if (m != bt_mask) { bt_mask = m; emu_SetPad(joyBits | bt_mask); last_input_ms = to_ms_since_boot(get_absolute_time()); }
         lastb = b;
     }
     {   // dim the screen after a spell with no keys or pad input
@@ -1296,6 +1435,23 @@ void emu_DrawVsync(void)
         lcd_spi_raise_cs();
         sleep_ms(700);
     }
+    if (overlay_msg[0] && !inMenu && !menuRequest) {        // e.g. what a .cjm set
+        while (fb_dma_busy) tight_loop_contents();
+        lcd_set_text_colors(BLACK, CYAN);
+        lcd_set_cursor((320 - 8 * (int)strlen(overlay_msg)) / 2, 152);
+        lcd_print_string(overlay_msg);
+        lcd_spi_raise_cs();
+        overlay_msg[0] = 0;
+        sleep_ms(900);
+    }
+    // the load after a PAL/NTSC switch: once the restarted KERNAL waits for keys at READY
+    // ($E5CD-$E5D5; the RAM test takes about 2 s), or after 600 frames at most
+    if (defer_frames > 0 && (--defer_frames == 0 || (defer_frames < 570 && cpu.pc >= 0xE5CD && cpu.pc <= 0xE5D5))) {
+        defer_frames = 0;
+        bool ok = defer_kind == 2 ? load_t64_index(defer_path, defer_idx) : load_prg_and_run(defer_path);
+        if (ok) cjm_apply(defer_path);
+        defer_kind = 0;
+    }
     if (menuRequest && !inMenu) {
         run_menu();
         extern bool help_redraw; help_redraw = true;
@@ -1320,7 +1476,7 @@ void emu_DrawVsync(void)
         if (t0 == 0) t0 = now;
         if (now - t0 >= 2000000) {
             float fps = frames * 1000000.0f / (float)(now - t0);
-            snprintf(fpsbuf, sizeof(fpsbuf), "%3d%%", (int)(fps * 2.0f + 0.5f));   // speed: 100% = 50 fps
+            snprintf(fpsbuf, sizeof(fpsbuf), "%3d%%", (int)(fps * (vic_ntsc ? 100.0f / 59.83f : 2.0f) + 0.5f));   // 100% = 50 (NTSC 59.83) fps
             frames = 0; t0 = now; pending = true;
         }
         // Key help in the black bar above the picture (drawn once)
@@ -1419,7 +1575,7 @@ void emu_DrawVsync(void)
         uint64_t now = time_us_64();
         if (turbo) next_frame = 0;
         if (next_frame == 0 || now > next_frame + 100000) next_frame = now;   // first frame, or >100 ms behind: resync
-        next_frame += 19950;   // 985248 Hz / (63 * 312) = 50.12 Hz
+        next_frame += vic_ntsc ? 16715 : 19950;   // PAL as before; NTSC 1022727 Hz / (65 * 263) = 59.83 Hz
         // sleep (WFE until a timer alarm) rather than spin: saves battery
         if (!turbo && time_us_64() + 200 < next_frame) sleep_until(from_us_since_boot(next_frame - 100));
         while (!turbo && time_us_64() < next_frame) tight_loop_contents();

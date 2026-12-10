@@ -36,6 +36,7 @@ class AudioPlaySID
 public:
 	AudioPlaySID(void) {  }
 	void begin(float samplerate, int blocksize);
+	void setClock(float clockfreq);   // PicoC64: SID clock, PAL 985248 or NTSC 1022727 Hz
 	inline void setreg(int ofs, int val) { sid.write(ofs, val); }
 	inline uint8_t getreg(int ofs) { return sid.read(ofs); }
 	void reset(void);

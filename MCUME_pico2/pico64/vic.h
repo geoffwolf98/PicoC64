@@ -140,5 +140,7 @@ uint8_t vic_colorread(uint32_t address);
 void vic_adrchange(void);
 
 void resetVic(void);
+extern bool vic_ntsc;
+void vic_set_ntsc(bool on);   // PAL (false) or NTSC timing; the C64 must be reset after a change
 
 #endif

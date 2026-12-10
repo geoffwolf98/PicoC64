@@ -95,13 +95,11 @@ set(PICO64_SOURCES
 		pico64/vdrive.cpp
 		pico64/drive1541.cpp
 		pico64/zipfile.cpp
-		pico64/ftpserver.cpp
-		pico64/radio.cpp
-		pico64/btpad.cpp
 		pico64/savestate.cpp
 		pico64/vsf.cpp
 		pico64/cart.cpp
 		pico64/t64.cpp
+		pico64/cjm.cpp
 	)
 endif()
 
@@ -537,17 +535,41 @@ target_compile_options(${TARGET} PUBLIC -O2)
 if ("${TARGET}" STREQUAL "pico64")
   pico_set_program_name(${TARGET} "PicoC64")
   pico_set_program_description(${TARGET} "C64 emulator for the ClockworkPi PicoCalc (Pico 2 W)")
-  set(PICOC64_VERSION "v57")
+  set(PICOC64_VERSION "v58")
   pico_set_program_version(${TARGET} "${PICOC64_VERSION}")
   target_compile_definitions(${TARGET} PRIVATE PICOC64_VERSION="${PICOC64_VERSION}")
-  # Wi-Fi (FTP) via the CYW43, polled from core 0
-  target_link_libraries(${TARGET} pico_cyw43_arch_lwip_poll pico_btstack_cyw43 pico_btstack_ble pico_btstack_classic)
-  pico_btstack_make_gatt_header(${TARGET} PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/pico64/picoc64.gatt)
-  # Bluetooth pairing keys go to the SD card, never to flash
-  target_link_options(${TARGET} PRIVATE "-Wl,--wrap=pico_flash_bank_instance")
-  target_include_directories(${TARGET} PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/netcfg)
-  # CYW43 link divider set at run time from the CPU clock (radio.cpp), before the chip starts
-  target_compile_definitions(${TARGET} PRIVATE CYW43_PIO_CLOCK_DIV_INT=4 CYW43_PIO_CLOCK_DIV_DYNAMIC=1)
+  # Optional parts (GitHub issue #4): -DPICOC64_WIFI=OFF and/or -DPICOC64_BLUETOOTH=OFF
+  option(PICOC64_WIFI "Wi-Fi FTP server (lwIP)" ON)
+  option(PICOC64_BLUETOOTH "Bluetooth pads (BTstack)" ON)
+  if (PICOC64_WIFI)
+    target_compile_definitions(${TARGET} PRIVATE PICOC64_WIFI=1)
+    target_sources(${TARGET} PRIVATE pico64/ftpserver.cpp)
+  else()
+    target_compile_definitions(${TARGET} PRIVATE PICOC64_WIFI=0)
+  endif()
+  if (PICOC64_BLUETOOTH)
+    target_compile_definitions(${TARGET} PRIVATE PICOC64_BLUETOOTH=1)
+    target_sources(${TARGET} PRIVATE pico64/btpad.cpp)
+    target_link_libraries(${TARGET} pico_btstack_cyw43 pico_btstack_ble pico_btstack_classic)
+    pico_btstack_make_gatt_header(${TARGET} PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/pico64/picoc64.gatt)
+    # Bluetooth pairing keys go to the SD card, never to flash
+    target_link_options(${TARGET} PRIVATE "-Wl,--wrap=pico_flash_bank_instance")
+  else()
+    target_compile_definitions(${TARGET} PRIVATE PICOC64_BLUETOOTH=0)
+  endif()
+  if (PICOC64_WIFI OR PICOC64_BLUETOOTH)
+    # CYW43 (Wi-Fi + Bluetooth chip), polled from core 0
+    target_sources(${TARGET} PRIVATE pico64/radio.cpp)
+    if (PICOC64_WIFI)
+      target_link_libraries(${TARGET} pico_cyw43_arch_lwip_poll)
+    else()
+      target_link_libraries(${TARGET} pico_cyw43_arch_poll)
+      target_compile_definitions(${TARGET} PRIVATE CYW43_LWIP=0)   # no lwIP without Wi-Fi
+    endif()
+    target_include_directories(${TARGET} PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/netcfg)
+    # CYW43 link divider set at run time from the CPU clock (radio.cpp), before the chip starts
+    target_compile_definitions(${TARGET} PRIVATE CYW43_PIO_CLOCK_DIV_INT=4 CYW43_PIO_CLOCK_DIV_DYNAMIC=1)
+  endif()
   pico_set_linker_script(${TARGET} ${CMAKE_CURRENT_SOURCE_DIR}/memmap_pico64.ld)
 endif()
 #target_compile_options(${TARGET} PUBLIC -Wall -Wextra -Wno-unused-function -Wno-unused-parameter)

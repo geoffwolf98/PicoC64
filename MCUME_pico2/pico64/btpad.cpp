@@ -165,7 +165,8 @@ static void parse_report(const uint8_t *desc, uint16_t desc_len, const uint8_t *
         } else if (page == 0x09 && value) {                                      // buttons
             if (bl < 34) bl += snprintf(btn + bl, sizeof(btn) - bl, "%d ", usage);
             switch (usage) {
-                case 1: case 2:  bits |= BTP_FIRE; break;      // A / B
+                case 1:          bits |= BTP_FIRE; break;      // A
+                case 2:          bits |= BTP_FIRE2; break;     // B (fire too, unless a .cjm maps it)
                 case 4: case 5:  bits |= BTP_SPACE; break;     // X / Y (8BitDo D-input numbering)
                 case 3:          bits |= BTP_SPACE; break;
                 case 11:         bits |= BTP_RUNSTOP; break;   // Select

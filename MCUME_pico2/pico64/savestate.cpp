@@ -18,6 +18,7 @@
 #include "cpu.h"
 #include "roms.h"
 #include "savestate.h"
+#include "c64.h"
 #include "reSID.h"
 extern "C" {
 #include "ff.h"
@@ -34,7 +35,9 @@ struct state_hdr {
     int32_t charset_base, charset, bitmap;   // offsets: >=0 RAM, <0 -(1+char ROM offset), INT32_MIN null
     uint8_t pla_index;
     uint8_t sid[32];
+    uint8_t ntsc;                            // in what was padding: 0 (PAL) in older files
 };
+static_assert(sizeof(state_hdr) == 60, "state file header size changed: old states would not load");
 
 static int32_t enc_ptr(uint8_t *p) {
     if (!p) return INT32_MIN;
@@ -68,6 +71,7 @@ bool state_save(int slot) {
     h.pla_index = 7;
     for (int i = 0; i < 8; i++) if ((void *)cpu.plamap_r == (void *)&PLA_READ[i]) h.pla_index = i;
     memcpy(h.sid, sid_shadow, 32);
+    h.ntsc = vic_ntsc ? 1 : 0;
     FIL f; UINT n;
     if (f_open(&f, p, FA_CREATE_ALWAYS | FA_WRITE) != FR_OK) return false;
     bool ok = f_write(&f, &h, sizeof(h), &n) == FR_OK && n == sizeof(h)
@@ -102,5 +106,6 @@ bool state_load(int slot) {
     cpu.plamap_w = (warray_t *)&PLA_WRITE[h.pla_index & 7];
     if (cart_mode) pla_cart_changed();       // the cartridge in now, mapped by the port bits
     for (int i = 0; i < 25; i++) { sid_shadow[i] = h.sid[i]; playSID.setreg(i, h.sid[i]); }
+    if ((h.ntsc != 0) != vic_ntsc) c64_SetNTSC(h.ntsc != 0, false);   // the machine the state was saved on
     return true;
 }

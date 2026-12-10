@@ -3,6 +3,9 @@
  *
  * Reads /config_ftp.conf from the SD card root, same format as TheKiwil's
  * PicoCalc_FTP:  ssid=...  password=...  ftp_user=...  ftp_password=...
+ * plus country=XX (Wi-Fi regulatory domain, e.g. GB; worldwide if not set).
+ * Over-long command lines, paths and config values are refused, never cut short, and
+ * a client is disconnected after 3 wrong passwords (logins pause after 10 in a row).
  * Passive mode only (PASV / EPSV). Commands: USER PASS SYST FEAT OPTS PWD XPWD
  * CWD XCWD CDUP TYPE MODE STRU PASV EPSV LIST NLST RETR STOR DELE MKD XMKD
  * RMD XRMD RNFR RNTO SIZE NOOP QUIT ABOR.
@@ -26,7 +29,7 @@ extern "C" {
 #include "ff.h"
 }
 
-static char cfg_ssid[64], cfg_pass[64], cfg_user[32], cfg_upass[32];
+static char cfg_ssid[64], cfg_pass[64], cfg_user[32], cfg_upass[32], cfg_country[3];
 static char status_line[48] = "";
 static char client_line[48] = "";
 static char last_line[48] = "";
@@ -38,29 +41,63 @@ const char *ftp_last(void) { return last_line; }
 
 /* ------------------------------------------------------------ config */
 
+// copy a config value, refusing (not cutting) one that does not fit
+static bool cfg_copy(char *dst, size_t size, const char *v, const char *key) {
+    if (strlen(v) >= size) {
+        snprintf(status_line, sizeof(status_line), "config_ftp.conf: %.12s too long", key);
+        return false;
+    }
+    strcpy(dst, v);
+    return true;
+}
+
 static bool read_config(void) {
     FIL f;
-    char buf[512] = {0};
-    UINT n;
-    if (f_open(&f, "/config_ftp.conf", FA_READ) != FR_OK) return false;
+    static char buf[1024];
+    UINT n = 0;
+    cfg_ssid[0] = cfg_pass[0] = cfg_user[0] = cfg_upass[0] = cfg_country[0] = 0;
+    if (f_open(&f, "/config_ftp.conf", FA_READ) != FR_OK) {
+        snprintf(status_line, sizeof(status_line), "No /config_ftp.conf (ssid=...)");
+        return false;
+    }
     f_read(&f, buf, sizeof(buf) - 1, &n);
+    bool big = f_size(&f) > sizeof(buf) - 1;
     f_close(&f);
-    cfg_ssid[0] = cfg_pass[0] = cfg_user[0] = cfg_upass[0] = 0;
+    if (big) { snprintf(status_line, sizeof(status_line), "config_ftp.conf too big (1 KB max)"); return false; }
+    buf[n] = 0;
     char *line = strtok(buf, "\r\n");
     while (line) {
         char *eq = strchr(line, '=');
         if (eq) {
             *eq = 0;
             const char *k = line, *v = eq + 1;
-            if (!strcmp(k, "ssid")) strncpy(cfg_ssid, v, sizeof(cfg_ssid) - 1);
-            else if (!strcmp(k, "password")) strncpy(cfg_pass, v, sizeof(cfg_pass) - 1);
-            else if (!strcmp(k, "ftp_user")) strncpy(cfg_user, v, sizeof(cfg_user) - 1);
-            else if (!strcmp(k, "ftp_password")) strncpy(cfg_upass, v, sizeof(cfg_upass) - 1);
+            bool ok = true;
+            if (!strcmp(k, "ssid")) ok = cfg_copy(cfg_ssid, 33, v, k);              // 802.11: 32 bytes
+            else if (!strcmp(k, "password")) ok = cfg_copy(cfg_pass, 64, v, k);     // WPA2: 63 characters
+            else if (!strcmp(k, "ftp_user")) ok = cfg_copy(cfg_user, sizeof(cfg_user), v, k);
+            else if (!strcmp(k, "ftp_password")) ok = cfg_copy(cfg_upass, sizeof(cfg_upass), v, k);
+            else if (!strcmp(k, "country")) {
+                if (strlen(v) != 2 || !isalpha((unsigned char)v[0]) || !isalpha((unsigned char)v[1])) {
+                    snprintf(status_line, sizeof(status_line), "country= needs 2 letters, e.g. GB");
+                    ok = false;
+                } else { cfg_country[0] = toupper((unsigned char)v[0]); cfg_country[1] = toupper((unsigned char)v[1]); cfg_country[2] = 0; }
+            }
+            if (!ok) return false;
         }
         line = strtok(NULL, "\r\n");
     }
-    return cfg_ssid[0] != 0;
+    if (!cfg_ssid[0]) { snprintf(status_line, sizeof(status_line), "No ssid= in /config_ftp.conf"); return false; }
+    return true;
 }
+
+// Wi-Fi regulatory domain for the CYW43, from country= (read before the chip starts).
+// Not set or unreadable: worldwide, channels 1-11 only, which is legal everywhere.
+uint32_t ftp_country_code(void) {
+    read_config();
+    if (!cfg_country[0]) return CYW43_COUNTRY_WORLDWIDE;
+    return CYW43_COUNTRY(cfg_country[0], cfg_country[1], 0);
+}
+const char *ftp_country(void) { return cfg_country; }
 
 /* ------------------------------------------------------------ session state */
 
@@ -70,9 +107,14 @@ static struct tcp_pcb *listen_pcb = nullptr, *ctrl = nullptr;
 static struct tcp_pcb *pasv_listen = nullptr, *data = nullptr;
 static char linebuf[300];
 static int linelen = 0;
+static bool line_too_long = false;
 static bool user_ok = false, logged_in = false;
-static char cwd[200] = "/";
-static char rnfr[220] = "";
+static int bad_logins = 0;            // this connection
+static int bad_in_row = 0;            // all connections since the last good login
+static uint32_t lock_until_ms = 0;    // logins refused until then
+#define FTP_PATH 200                  // longest path the server handles (FatFs names fit easily)
+static char cwd[FTP_PATH] = "/";
+static char rnfr[FTP_PATH] = "";
 static int pending = D_NONE;      // data command waiting for the data connection
 static int dmode = D_NONE;        // active transfer
 static FIL dfile;
@@ -95,24 +137,30 @@ static void replyf(const char *fmt, const char *a = "", long b = 0) {
     reply(out);
 }
 
-// build an absolute FatFs path from cwd + argument, resolving . and ..
-static void make_path(const char *arg, char *out, int len) {
-    char tmp[300];
-    if (arg[0] == '/') snprintf(tmp, sizeof(tmp), "%s", arg);
-    else snprintf(tmp, sizeof(tmp), "%s/%s", cwd, arg);
-    // normalise
-    char *parts[32]; int np = 0;
+// Build an absolute FatFs path from cwd + argument, resolving . and .. . Returns false
+// (and out is left empty) when the result would not fit: never a shortened path.
+static bool make_path(const char *arg, char *out, int len) {
+    char tmp[FTP_PATH * 2];
+    out[0] = 0;
+    int n = (arg[0] == '/') ? snprintf(tmp, sizeof(tmp), "%s", arg) : snprintf(tmp, sizeof(tmp), "%s/%s", cwd, arg);
+    if (n < 0 || n >= (int)sizeof(tmp)) return false;
+    char *parts[64]; int np = 0;
     char *p = strtok(tmp, "/");
-    while (p && np < 32) {
+    while (p) {
         if (!strcmp(p, ".") || !*p) {}
         else if (!strcmp(p, "..")) { if (np) np--; }
-        else parts[np++] = p;
+        else if (np < 64) parts[np++] = p;
+        else return false;
         p = strtok(NULL, "/");
     }
     int o = 0;
-    out[0] = 0;
-    for (int i = 0; i < np && o < len - 2; i++) o += snprintf(out + o, len - o, "/%s", parts[i]);
+    for (int i = 0; i < np; i++) {
+        int w = snprintf(out + o, len - o, "/%s", parts[i]);
+        if (w < 0 || w >= len - o) { out[0] = 0; return false; }
+        o += w;
+    }
     if (!np) strcpy(out, "/");
+    return true;
 }
 
 static bool is_dir(const char *path) {
@@ -250,16 +298,43 @@ static void begin_data(int mode) {
 
 /* ------------------------------------------------------------ commands */
 
+static void ctrl_close(void);
+static bool ctrl_aborted = false;     // ctrl_close had to abort the connection inside a callback
+
 static void do_command(char *line) {
     char *arg = strchr(line, ' ');
     if (arg) { *arg++ = 0; while (*arg == ' ') arg++; } else arg = (char *)"";
     for (char *c = line; *c; c++) *c = toupper((unsigned char)*c);
-    char path[260];
+    char path[FTP_PATH];
 
     if (!strcmp(line, "USER")) { user_ok = !cfg_user[0] || !strcmp(arg, cfg_user); logged_in = false; reply("331 Password required\r\n"); return; }
     if (!strcmp(line, "PASS")) {
-        if (user_ok && (!cfg_upass[0] || !strcmp(arg, cfg_upass))) { logged_in = true; reply("230 Logged in\r\n"); snprintf(last_line, sizeof(last_line), "Logged in"); }
-        else reply("530 Login incorrect\r\n");
+        uint32_t now = to_ms_since_boot(get_absolute_time());
+        if (lock_until_ms && (int32_t)(lock_until_ms - now) > 0) {
+            reply("421 Too many failed logins, try again later\r\n");
+            ctrl_close();
+            return;
+        }
+        lock_until_ms = 0;
+        if (user_ok && (!cfg_upass[0] || !strcmp(arg, cfg_upass))) {
+            logged_in = true; bad_logins = bad_in_row = 0;
+            reply("230 Logged in\r\n");
+            snprintf(last_line, sizeof(last_line), "Logged in");
+            return;
+        }
+        bad_logins++; bad_in_row++;
+        snprintf(last_line, sizeof(last_line), "Login failed (%d)", bad_in_row);
+        if (bad_in_row >= 10) {                 // e.g. password guessing over several connections
+            lock_until_ms = now + 5 * 60 * 1000;
+            snprintf(last_line, sizeof(last_line), "%d failed logins: paused 5 min", bad_in_row);
+            bad_in_row = 0;
+            reply("421 Too many failed logins, try again later\r\n");
+            ctrl_close();
+            return;
+        }
+        if (bad_logins >= 3) { reply("421 Too many failed logins\r\n"); ctrl_close(); return; }
+        sleep_ms(1000);                         // slows guessing down (the emulator is paused here)
+        reply("530 Login incorrect\r\n");
         return;
     }
     if (!strcmp(line, "QUIT")) { reply("221 Bye\r\n"); return; }
@@ -269,8 +344,17 @@ static void do_command(char *line) {
     if (!logged_in) { reply("530 Not logged in\r\n"); return; }
 
     if (!strcmp(line, "PWD") || !strcmp(line, "XPWD")) { replyf("257 \"%s\" is current directory\r\n", cwd); return; }
+    // every command below that takes a path refuses one that is too long
+    static const char *const pathcmds[] = {"CWD", "XCWD", "LIST", "NLST", "RETR", "STOR", "SIZE", "DELE",
+                                           "RMD", "XRMD", "MKD", "XMKD", "RNFR", "RNTO"};
+    for (unsigned i = 0; i < sizeof(pathcmds) / sizeof(pathcmds[0]); i++)
+        if (!strcmp(line, pathcmds[i])) {
+            const char *a = arg;
+            if (i == 2 || i == 3) { if (*a == '-') { while (*a && *a != ' ') a++; while (*a == ' ') a++; } if (!*a) a = "."; }
+            if (!make_path(a, path, sizeof(path))) { reply("553 Path too long\r\n"); return; }
+            break;
+        }
     if (!strcmp(line, "CWD") || !strcmp(line, "XCWD")) {
-        make_path(arg, path, sizeof(path));
         if (is_dir(path)) { strcpy(cwd, path); reply("250 OK\r\n"); } else reply("550 No such directory\r\n");
         return;
     }
@@ -295,8 +379,6 @@ static void do_command(char *line) {
     }
     if (!strcmp(line, "PORT") || !strcmp(line, "EPRT")) { reply("502 Use passive mode\r\n"); return; }
     if (!strcmp(line, "LIST") || !strcmp(line, "NLST")) {
-        if (*arg == '-') { while (*arg && *arg != ' ') arg++; while (*arg == ' ') arg++; }   // ignore "-la"
-        make_path(*arg ? arg : ".", path, sizeof(path));
         if (f_opendir(&ddir, path) != FR_OK) { reply("550 Cannot list\r\n"); return; }
         ddir_open = true;
         reply("150 Directory listing\r\n");
@@ -304,7 +386,6 @@ static void do_command(char *line) {
         return;
     }
     if (!strcmp(line, "RETR")) {
-        make_path(arg, path, sizeof(path));
         if (f_open(&dfile, path, FA_READ) != FR_OK) { reply("550 File not found\r\n"); return; }
         dfile_open = true;
         reply("150 Sending file\r\n");
@@ -313,7 +394,6 @@ static void do_command(char *line) {
         return;
     }
     if (!strcmp(line, "STOR")) {
-        make_path(arg, path, sizeof(path));
         if (f_open(&dfile, path, FA_CREATE_ALWAYS | FA_WRITE) != FR_OK) { reply("550 Cannot create file\r\n"); return; }
         dfile_open = true;
         reply("150 Ready to receive\r\n");
@@ -322,25 +402,21 @@ static void do_command(char *line) {
         return;
     }
     if (!strcmp(line, "SIZE")) {
-        make_path(arg, path, sizeof(path));
         FILINFO fi;
         if (f_stat(path, &fi) == FR_OK) { char r[40]; snprintf(r, sizeof(r), "213 %lu\r\n", (unsigned long)fi.fsize); reply(r); }
         else reply("550 No such file\r\n");
         return;
     }
     if (!strcmp(line, "DELE") || !strcmp(line, "RMD") || !strcmp(line, "XRMD")) {
-        make_path(arg, path, sizeof(path));
         reply(f_unlink(path) == FR_OK ? "250 Deleted\r\n" : "550 Delete failed\r\n");
         return;
     }
     if (!strcmp(line, "MKD") || !strcmp(line, "XMKD")) {
-        make_path(arg, path, sizeof(path));
         if (f_mkdir(path) == FR_OK) replyf("257 \"%s\" created\r\n", path); else reply("550 Cannot create\r\n");
         return;
     }
-    if (!strcmp(line, "RNFR")) { make_path(arg, rnfr, sizeof(rnfr)); reply("350 Ready for RNTO\r\n"); return; }
+    if (!strcmp(line, "RNFR")) { strcpy(rnfr, path); reply("350 Ready for RNTO\r\n"); return; }
     if (!strcmp(line, "RNTO")) {
-        make_path(arg, path, sizeof(path));
         reply(rnfr[0] && f_rename(rnfr, path) == FR_OK ? "250 Renamed\r\n" : "550 Rename failed\r\n");
         rnfr[0] = 0;
         return;
@@ -355,14 +431,15 @@ static void ctrl_close(void) {
     data_close(false);
     if (ctrl) {
         tcp_arg(ctrl, nullptr); tcp_recv(ctrl, nullptr); tcp_err(ctrl, nullptr);
-        if (tcp_close(ctrl) != ERR_OK) tcp_abort(ctrl);
+        if (tcp_close(ctrl) != ERR_OK) { tcp_abort(ctrl); ctrl_aborted = true; }
         ctrl = nullptr;
     }
     snprintf(client_line, sizeof(client_line), "No client");
 }
 
 static err_t ctrl_recv(void *arg, struct tcp_pcb *pcb, struct pbuf *p, err_t err) {
-    if (!p) { ctrl_close(); return ERR_OK; }
+    ctrl_aborted = false;
+    if (!p) { ctrl_close(); return ctrl_aborted ? ERR_ABRT : ERR_OK; }
     for (struct pbuf *q = p; q; q = q->next) {
         const char *s = (const char *)q->payload;
         for (int i = 0; i < q->len; i++) {
@@ -371,14 +448,16 @@ static err_t ctrl_recv(void *arg, struct tcp_pcb *pcb, struct pbuf *p, err_t err
                 linebuf[linelen] = 0;
                 if (linelen && linebuf[linelen - 1] == '\r') linebuf[linelen - 1] = 0;
                 linelen = 0;
-                do_command(linebuf);
+                if (line_too_long) { line_too_long = false; reply("500 Command line too long\r\n"); }   // never run a cut-short command
+                else do_command(linebuf);
                 if (!ctrl) break;
             } else if (linelen < (int)sizeof(linebuf) - 1) linebuf[linelen++] = c;
+            else line_too_long = true;
         }
     }
     if (ctrl) tcp_recved(pcb, p->tot_len);
     pbuf_free(p);
-    return ERR_OK;
+    return ctrl_aborted ? ERR_ABRT : ERR_OK;
 }
 
 static void ctrl_err(void *arg, err_t err) { ctrl = nullptr; ctrl_close(); }
@@ -387,7 +466,7 @@ static err_t ctrl_accept(void *arg, struct tcp_pcb *pcb, err_t err) {
     if (err != ERR_OK || !pcb) return ERR_VAL;
     if (ctrl) ctrl_close();       // one client at a time: newest wins
     ctrl = pcb;
-    linelen = 0; user_ok = logged_in = false; strcpy(cwd, "/"); rnfr[0] = 0;
+    linelen = 0; line_too_long = false; user_ok = logged_in = false; bad_logins = 0; strcpy(cwd, "/"); rnfr[0] = 0;
     tcp_recv(ctrl, ctrl_recv);
     tcp_err(ctrl, ctrl_err);
     snprintf(client_line, sizeof(client_line), "Client %s", ipaddr_ntoa(&pcb->remote_ip));
@@ -411,7 +490,7 @@ static bool join(void) {
 }
 
 int ftp_start(void) {
-    if (!read_config()) { snprintf(status_line, sizeof(status_line), "No /config_ftp.conf (ssid=...)"); return -1; }
+    if (!read_config()) return -1;          // status_line says why
     cyw43_arch_enable_sta_mode();
     cyw43_wifi_pm(&cyw43_state, CYW43_PERFORMANCE_PM);   // no radio power saving while FTP is open
     netif_set_hostname(netif_default, "picoc64");

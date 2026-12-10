@@ -13,6 +13,9 @@
 #include "hardware/clocks.h"
 #include "radio.h"
 #include "btpad.h"
+#if PICOC64_WIFI
+#include "ftpserver.h"
+#endif
 
 static int radio_state = 0;   // 0 off, 1 up, -1 failed
 
@@ -50,9 +53,15 @@ bool radio_init(void) {
         // ran at 37.5 MHz, too slow for the SDK's sampling point, so Wi-Fi never worked at 150 MHz
         // (Bluetooth starts later, after the divider was corrected, so it was fine).
         cyw43_set_pio_clkdiv_int_frac8(radio_div(), 0);
-        // UK regulatory domain, as simimod: the default "worldwide" setting leaves out Wi-Fi
-        // channels 12 and 13 (allowed in the UK and Europe), so a router on them was never found
-        radio_state = (cyw43_arch_init_with_country(CYW43_COUNTRY_UK) == 0) ? 1 : -1;
+        // Regulatory domain from country= in /config_ftp.conf (GitHub issue #2). Without it,
+        // worldwide: channels 1-11 only, legal everywhere, but a router on channel 12 or 13
+        // (allowed in the UK and Europe) is not found; the FTP screen then says to set country=.
+#if PICOC64_WIFI
+        uint32_t country = ftp_country_code();
+#else
+        uint32_t country = CYW43_COUNTRY_WORLDWIDE;     // Bluetooth only
+#endif
+        radio_state = (cyw43_arch_init_with_country(country) == 0) ? 1 : -1;
         radio_retime();
     }
     return radio_state == 1;

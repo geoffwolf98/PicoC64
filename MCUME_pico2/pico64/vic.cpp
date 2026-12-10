@@ -81,6 +81,23 @@ typedef uint16_t tpixel;
 #define MAXCYCLESSPRITES3_7       10
 #define MAXCYCLESSPRITES    (MAXCYCLESSPRITES0_2 + MAXCYCLESSPRITES3_7)
 
+// PicoC64: PAL (6569) or NTSC (6567R8), switched at run time (vic_set_ntsc).
+//   PAL:  63 cycles per line, raster X counter to $1F7. The line counter wraps after line
+//         LINECNT (312) as in Teensy64, so lines 0-312 are run: left as it is.
+//   NTSC: 65 cycles per line, 263 lines (0-262), raster X counter to $1FF. The 2 extra cycles
+//         are free CPU cycles after cycle 54, before the sprite 0-2 fetches (which, with their
+//         3 cycles of BA, end the line just as on PAL), so all other timing is shared.
+bool vic_ntsc = false;
+static int vic_last_line = LINECNT;         // the line after which the counter wraps to 0
+static int spr_xmax = 0x1f7, spr_wrap = 504;
+void vic_set_ntsc(bool on) {
+  vic_ntsc = on;
+  vic_last_line = on ? 262 : LINECNT;
+  spr_xmax = on ? 0x1ff : 0x1f7;
+  spr_wrap = on ? 512 : 504;
+  if (cpu.vic.rasterLine > vic_last_line) cpu.vic.rasterLine = vic_last_line;
+}
+
 
 /*****************************************************************************************************/
 /*****************************************************************************************************/
@@ -1368,6 +1385,7 @@ static void sprites_cycle55(int r) {         // before the CPU runs cycles 55-63
 static uint8_t dma_lost02, dma_lost37;
 static void end3_clock(int r) {
   sprites_cycle55(r);
+  if (vic_ntsc) cpu_clock(2);                // NTSC: cycles 55 and 56 before the BA window
   uint8_t mask = spr_dma;
   uint32_t lost = 0;
   for (int i = 0; i < 8; i++) if ((mask >> i) & 1) lost |= 0x1Fu << (2 * i);
@@ -1395,7 +1413,7 @@ void vic_do(void) {
     ?PEEK(678) PAL = 1
   */
 
-  if ( cpu.vic.rasterLine >= LINECNT ) {
+  if ( cpu.vic.rasterLine >= vic_last_line ) {
     //reSID sound needs much time - too much to keep everything in sync and with stable refreshrate
     //but it is not called very often, so most of the time, we have more time than needed.
     //We can measure the time needed for a frame and calc a correction factor to speed things up.
@@ -1407,6 +1425,12 @@ void vic_do(void) {
     cpu.vic.rasterLine = 0;
     cpu.vic.vcbase = 0;
     cpu.vic.denLatch = 0;
+    if (vic_ntsc) {
+      // NTSC has no lines 263-270: show the last 8 lines of the picture as border
+      tpixel *b = &linebuffer[SCREEN_WIDTH];
+      for (int i = 0; i < SCREEN_WIDTH; i++) b[i] = cpu.vic.colors[0];
+      for (int l = 263 - FIRSTDISPLAYLINE; l < 240; l++) emu_DrawLine16(b, SCREEN_WIDTH, SCREEN_HEIGHT, l);
+    }
     //if (cpu.vic.rasterLine == LINECNT) {
       emu_DrawVsync();
     //}    
@@ -1809,8 +1833,8 @@ noDisplayIncRC:
             // starting in the right border carries on at the left edge (an X-expanded sprite at
             // $1F2 shows its last 42 pixels at X 0-41; Deus Ex Machina). $1F8-$1FF never start.
             int w = (cpu.vic.MXE & b) ? 48 : 24;
-            if (x > 0x1f7 || x - 504 + w <= 24) continue;
-            x -= 504;                   // negative: the first pixels fall off the left edge
+            if (x > spr_xmax || x - spr_wrap + w <= 24) continue;
+            x -= spr_wrap;              // negative: the first pixels fall off the left edge
           }
 
           unsigned short spriteadr = cpu.vic.bank | cpu.RAM[cpu.vic.videomatrix + (1024 - 8) + i] << 6;
@@ -1996,7 +2020,7 @@ void vic_do_simple(void) {
   uint16_t vc;
   int cycles = 0;
 
-if ( cpu.vic.rasterLine >= LINECNT ) {
+if ( cpu.vic.rasterLine >= vic_last_line ) {
 
     //reSID sound needs much time - too much to keep everything in sync and with stable refreshrate
     //but it is not called very often, so most of the time, we have more time than needed.
@@ -2077,7 +2101,7 @@ if ( cpu.vic.rasterLine >= LINECNT ) {
   cpu_clock(3); //1
  cycles += 3;
 
- int cyclesleft = CYCLESPERRASTERLINE - cycles;
+ int cyclesleft = CYCLESPERRASTERLINE + (vic_ntsc ? 2 : 0) - cycles;
  if (cyclesleft) cpu_clock(cyclesleft);
 
 }
@@ -2259,6 +2283,9 @@ void resetVic(void) {
   cpu.vic.R[0x16] = 0x08;
   cpu.vic.R[0x18] = 0x14;
   cpu.vic.R[0x19] = 0x0f;
+  // PicoC64: the KERNAL tells PAL from NTSC by whether the raster IRQ latch gets set by line 311
+  // ($02A6). Teensy64 starts with the latch set, which reads as PAL, so clear it on NTSC.
+  if (vic_ntsc) cpu.vic.R[0x19] &= ~1;
 
   for (unsigned i = 0; i < sizeof(cpu.vic.COLORRAM); i++)
     cpu.vic.COLORRAM[i] = (rand() & 0x0F);

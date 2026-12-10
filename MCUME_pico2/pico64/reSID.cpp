@@ -29,13 +29,23 @@
 
 #define CLOCKFREQ 985248
 
+static float sid_clock = CLOCKFREQ, sid_rate = 22050, sid_block = 500;
 void AudioPlaySID::begin(float samplerate, int blocksize)
 {
 	sidptr = &sid;
 	this->reset();
-	sid.set_sampling_parameters(CLOCKFREQ, SAMPLE_FAST, samplerate); 
-	csdelta = round((float)CLOCKFREQ / ((float)samplerate / blocksize));
+	sid_rate = samplerate; sid_block = blocksize;
+	sid.set_sampling_parameters(sid_clock, SAMPLE_FAST, samplerate); 
+	csdelta = round(sid_clock / ((float)samplerate / blocksize));
 	playing = true;
+}
+
+// PicoC64: the SID runs from the C64's clock, so NTSC notes are 3.8% higher than PAL ones
+void AudioPlaySID::setClock(float clockfreq)
+{
+	sid_clock = clockfreq;
+	sid.set_sampling_parameters(sid_clock, SAMPLE_FAST, sid_rate);
+	csdelta = round(sid_clock / (sid_rate / sid_block));
 }
 
 
