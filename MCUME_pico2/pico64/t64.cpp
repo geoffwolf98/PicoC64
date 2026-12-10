@@ -33,10 +33,16 @@ t64_file t64_dir[T64_MAXFILES];
 static uint16_t le16(const uint8_t *p) { return p[0] | (p[1] << 8); }
 static uint32_t le32(const uint8_t *p) { return p[0] | (p[1] << 8) | (p[2] << 16) | ((uint32_t)p[3] << 24); }
 
+// T64 headers start "C64 tape image file" or "C64S tape ..."; .crt headers start
+// "C64 CARTRIDGE", so that must not count.
+static bool t64_sig(const uint8_t *h) {
+    return memcmp(h, "C64", 3) == 0 && memcmp(h, "C64 CARTRIDGE", 13) != 0;
+}
+
 bool t64_is_t64(const char *path) {
     FIL f; UINT n; uint8_t h[32];
     if (f_open(&f, path, FA_READ) != FR_OK) return false;
-    bool ok = f_read(&f, h, 32, &n) == FR_OK && n == 32 && memcmp(h, "C64", 3) == 0;
+    bool ok = f_read(&f, h, 32, &n) == FR_OK && n == 32 && t64_sig(h);
     f_close(&f);
     return ok;
 }
@@ -46,7 +52,7 @@ int t64_read_dir(const char *path, t64_file *out, int max) {
     uint8_t h[64];
     if (f_open(&f, path, FA_READ) != FR_OK) return -1;
     uint32_t fsize = f_size(&f);
-    if (f_read(&f, h, 64, &n) != FR_OK || n != 64 || memcmp(h, "C64", 3) != 0) { f_close(&f); return -1; }
+    if (f_read(&f, h, 64, &n) != FR_OK || n != 64 || !t64_sig(h)) { f_close(&f); return -1; }
     int entries = le16(h + 0x22);
     if (entries == 0) entries = 1;              // some files say 0 and hold one
     if (entries > 1024) entries = 1024;

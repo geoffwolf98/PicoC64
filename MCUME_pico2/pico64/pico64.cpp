@@ -1146,12 +1146,12 @@ static void run_menu(void) {
                 int v = offer_vsf(path, false);
                 if (v == 1) done = true;
                 else if (v == 0) {}
-                else if (t64_is_t64(path)) { if (load_t64_and_run(path)) done = true; }
                 else if (cart_is_crt(path)) {
                     int e = cart_insert(path);
                     if (e == CART_OK) done = true;
                     else show_message("Cartridge not loaded:", cart_error(e));
                 }
+                else if (t64_is_t64(path)) { if (load_t64_and_run(path)) done = true; }
                 else if (load_prg_and_run(path)) done = true;
                 else show_message("Could not load", basename_of(path));
             }

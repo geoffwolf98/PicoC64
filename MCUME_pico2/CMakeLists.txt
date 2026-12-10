@@ -537,7 +537,7 @@ target_compile_options(${TARGET} PUBLIC -O2)
 if ("${TARGET}" STREQUAL "pico64")
   pico_set_program_name(${TARGET} "PicoC64")
   pico_set_program_description(${TARGET} "C64 emulator for the ClockworkPi PicoCalc (Pico 2 W)")
-  set(PICOC64_VERSION "v55")
+  set(PICOC64_VERSION "v56")
   pico_set_program_version(${TARGET} "${PICOC64_VERSION}")
   target_compile_definitions(${TARGET} PRIVATE PICOC64_VERSION="${PICOC64_VERSION}")
   # Wi-Fi (FTP) via the CYW43, polled from core 0
