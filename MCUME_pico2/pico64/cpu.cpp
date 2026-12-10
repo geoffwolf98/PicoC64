@@ -1903,9 +1903,23 @@ OPCODE void op0x90(void) {
 	bcc();
 }
 
+/* PicoC64: an indexed store (STA abs,X / abs,Y / (zp),Y) reads its target address one cycle
+ * before writing it, with the high byte not yet corrected for a page crossing. A real 6510
+ * does this read, and some programs depend on it: reading a CIA's ICR ($DC0D/$DD0D) clears
+ * a pending interrupt, so Agent USA's "STA $DC00,Y" loop that restores the CIA registers
+ * clears the IRQ that is pending when it writes $7F to the ICR. Without the read, the IRQ
+ * stayed active and the game's raster interrupt ran every few lines. Only addresses where a
+ * read has a side effect are read (CIA ICRs, VIC collision registers), so other stores cost
+ * one compare. */
+static inline void dummy_read(uint16_t base, uint16_t ea) {
+	uint16_t d = (base & 0xFF00) | (ea & 0x00FF);
+	if ((d & 0xFE0F) == 0xDC0D || (d & 0xFC3E) == 0xD01E) (void)read6502(d);
+}
+
 OPCODE void op0x91(void) {
 	cpu.ticks = 6;
 	indy();
+	dummy_read(cpu.ea - cpu.y, cpu.ea);
 	sta();
 }
 
@@ -1948,6 +1962,7 @@ OPCODE void op0x98(void) {
 OPCODE void op0x99(void) {
 	cpu.ticks = 5;
 	absy();
+	dummy_read(cpu.ea - cpu.y, cpu.ea);
 	sta();
 }
 
@@ -1984,6 +1999,7 @@ OPCODE void op0x9C(void) { //undocumented SHY abs,X
 OPCODE void op0x9D(void) {
 	cpu.ticks = 5;
 	absx();
+	dummy_read(cpu.ea - cpu.x, cpu.ea);
 	sta();
 }
 
