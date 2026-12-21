@@ -168,7 +168,12 @@ void w_vic( uint32_t address, uint8_t value )	{ vic_write(address, value); }
 void w_col( uint32_t address, uint8_t value )	{ cpu.vic.COLORRAM[address & 0x3FF] = value & 0x0F;}
 #ifdef HAS_SND      
 uint8_t sid_shadow[32];
-void w_sid( uint32_t address, uint8_t value )	{ sid_shadow[address & 0x1F] = value; playSID.setreg(address & 0x1F, value); }
+extern uint32_t cia_abs;
+void w_sid( uint32_t address, uint8_t value )	{
+	sid_shadow[address & 0x1F] = value;
+	if ((address & 0x1F) == 0x18) playSID.digi_write(cia_abs, value);   // volume: timed (digis)
+	else playSID.setreg(address & 0x1F, value);
+}
 #else
 void w_sid( uint32_t address, uint8_t value )	{ }
 #endif

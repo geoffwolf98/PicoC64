@@ -37,7 +37,11 @@ public:
 	AudioPlaySID(void) {  }
 	void begin(float samplerate, int blocksize);
 	void setClock(float clockfreq);   // PicoC64: SID clock, PAL 985248 or NTSC 1022727 Hz
-	inline void setreg(int ofs, int val) { sid.write(ofs, val); }
+	void setreg(int ofs, int val);
+	// PicoC64: a write to $D418 (volume) at C64 cycle ts. Written at that exact point of the
+	// sound (on core 1, in update) instead of at once, so sample playback through the volume
+	// register ("digis": speech in Impossible Mission, drums) keeps its timing.
+	void digi_write(uint32_t ts, uint8_t val);
 	inline uint8_t getreg(int ofs) { return sid.read(ofs); }
 	void reset(void);
 	void stop(void);
