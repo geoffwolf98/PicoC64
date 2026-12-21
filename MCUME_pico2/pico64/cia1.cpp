@@ -245,7 +245,9 @@ static inline int steady_cycles(const tcia &c, int n)
 {
 	if (c.clear_ir_delay | c.trigger_tb_bug) return 0;
 	if (c.icr & c.int_mask) {
-		if (c.set_ir_delay != 0xff || c.irq_delay != 0xff || !(c.icr & 0x80) || !c.irq_line) return 0;
+		// an interrupt left pending: every cycle sets bit 0 of the delay lines and shifts it on,
+		// so between cycles they read $FE, and nothing changes but the timers
+		if (c.set_ir_delay != 0xfe || c.irq_delay != 0xfe || !(c.icr & 0x80) || !c.irq_line) return 0;
 	} else if (c.set_ir_delay | c.irq_delay) return 0;
 
 	int k = n;

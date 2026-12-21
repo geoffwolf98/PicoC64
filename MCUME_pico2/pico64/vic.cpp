@@ -1980,15 +1980,12 @@ noDisplayIncRC:
 /*****************************************************************************************************/
 /*****************************************************************************************************/
 void fastFillLineNoSprites(tpixel * p, const tpixel * pe, const uint16_t col) {
-  int i = 0;
-
-  while (p < pe) {
-		*p++ = col;
-		i = (i + 1) & 0x07;
-		if (!i) CYCLES(1);
-  }
-
-
+  // a CPU cycle per 8 pixels; the pixels cannot be read by the C64, so the cycles go in one batch
+  // (cycle by cycle once the line is a bad line, as CYCLES(1) does)
+  int n = (int)(pe - p) >> 3;
+  while (p < pe) *p++ = col;
+  if (n > 0 && !cpu.vic.badline) { int k = cpu_clock_fill(n); vic_chars += k; n -= k; }
+  while (n-- > 0) CYCLES(1);
 }
 
 void fastFillLine(tpixel * p, const tpixel * pe, const uint16_t col, uint16_t *  spl) {

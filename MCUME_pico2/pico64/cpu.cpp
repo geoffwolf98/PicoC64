@@ -2684,10 +2684,20 @@ static bool cia_in_insn;
 uint32_t cia_abs;				// cycles given to the CIAs so far (wraps; only differences matter)
 uint32_t cia_win;
 
+// a CIA whose timers are only counting down (c.fast cycles of it left) is run here in bulk,
+// as cia_run would, without the calls: the common case after every instruction
+static inline bool cia_bulk(tcia &c, int t) {
+	if (c.fast < t) return false;
+	if (!c.ta.idle) c.ta.counter -= t;
+	if (!c.tb.idle) c.tb.counter -= t;
+	c.ta.output = c.tb.output = 0;
+	c.fast -= t;
+	return true;
+}
 static inline void cia_window(int t) {
 	cia_win = cia_abs;
-	cia1_clock(t);
-	cia2_clock(t);
+	if (!cia_bulk(cpu.cia1, t)) cia1_clock(t);
+	if (!cia_bulk(cpu.cia2, t)) cia2_clock(t);
 	cia_abs += t;
 }
 
@@ -2700,12 +2710,13 @@ void cia_access_sync(void) {
 	}
 }
 
-void cia_clockt(int ticks) {
+static inline __attribute__((always_inline)) void cia_clockt_i(int ticks) {   // after every instruction
 	int t = ticks - cia_insn_done;
 	cia_insn_done = 0;
 	if (t > 0) cia_window(t);
 	if (drive1541_on) drive1541_run(ticks);
 }
+void cia_clockt(int ticks) { cia_clockt_i(ticks); }
 
 // Interrupt recognition as on the 6510 (after Frodo 4's cycle-exact CPU): the lines are
 // sampled on an instruction's last cycle (cycle 2 for branches) and must have been active
@@ -2727,12 +2738,12 @@ static inline void nmi_hijack(uint32_t start) {
 	}
 }
 
-void cpu_clock(int cycles) {
-static int c = 0;
+static int c = 0;					// cycles the CPU is owed (<= 0 between calls: it ran ahead)
 static int writeCycles = 0;
-	cpu.lineCyclesAbs += cycles;
-    c+=cycles;
-	while (c > 0) {
+
+// one instruction (or interrupt sequence), with the CIAs and the drive clocked along
+static inline __attribute__((always_inline)) void cpu_step(void) {   // one caller: cpu_clock
+	{
 
 			uint8_t opcode ;
 			cpu.ticks = 0;
@@ -2783,7 +2794,7 @@ static int writeCycles = 0;
 			}
 noOpcode:
 
-			cia_clockt(cpu.ticks);
+			cia_clockt_i(cpu.ticks);
 			c-= cpu.ticks;
 			cpu.lineCycles += cpu.ticks;
 #define US_C64_CYCLE    (1000000.0f / CLOCKSPEED) // Duration (µs) of a C64 Cycle
@@ -2793,8 +2804,28 @@ noOpcode:
 			}
 
 	};
+}
 
-	return;
+void cpu_clock(int cycles) {
+	cpu.lineCyclesAbs += cycles;
+	c += cycles;
+	while (c > 0) cpu_step();
+}
+
+// The same as n calls of cpu_clock(1), but in one go, for the VIC's plain fills (pixels the C64
+// cannot read back). It stops after an instruction that made the line a bad line ($D011), so
+// the caller can take the rest cycle by cycle, as before. Returns the cycles given to the CPU.
+int cpu_clock_fill(int n) {
+	int used = 0;
+	while (used < n) {
+		int gap = 1 - c;					// cycles until the next instruction starts
+		if (gap < 1) gap = 1;
+		if (gap > n - used) gap = n - used;
+		used += gap;
+		cpu_clock(gap);						// gap-1 cycles with nothing to do, then an instruction
+		if (cpu.vic.badline) break;
+	}
+	return used;
 }
 
 //Enable "ExactTiming" Mode

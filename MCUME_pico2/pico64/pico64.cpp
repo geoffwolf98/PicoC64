@@ -1519,6 +1519,20 @@ void emu_DrawVsync(void)
             float fps = frames * 1000000.0f / (float)(now - t0);
             snprintf(fpsbuf, sizeof(fpsbuf), "%3d%%", (int)(fps * (vic_ntsc ? 100.0f / 59.83f : 2.0f) + 0.5f));   // 100% = 50 (NTSC 59.83) fps
             frames = 0; t0 = now; pending = true;
+#ifdef AUDIODIAG
+            // core 1: share of time refilling audio, refills missed so far, longest gap between checks
+            extern void audio_diag(uint32_t *, uint32_t *, uint32_t *);
+            uint32_t miss, busy, gap;
+            audio_diag(&miss, &busy, &gap);
+            static char adbuf[40];
+            snprintf(adbuf, sizeof(adbuf), "SND %3lu%% MISS %-5lu GAP %4lums", (unsigned long)(busy / 20000), (unsigned long)miss, (unsigned long)(gap / 1000));
+            if (scales[scale_mode].H == 240 && !fb_dma_busy) {
+                lcd_set_text_colors(YELLOW, BLACK);
+                lcd_set_cursor(0, 308);
+                lcd_print_string(adbuf);
+                lcd_spi_raise_cs();
+            }
+#endif
         }
         // Key help in the black bar above the picture (drawn once)
         static bool helpDone = false;

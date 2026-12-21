@@ -68,8 +68,7 @@ bool state_save(int slot) {
     h.charset_base = enc_ptr(cpu.vic.charsetPtrBase);
     h.charset = enc_ptr(cpu.vic.charsetPtr);
     h.bitmap = enc_ptr(cpu.vic.bitmapPtr);
-    h.pla_index = 7;
-    for (int i = 0; i < 8; i++) if ((void *)cpu.plamap_r == (void *)&PLA_READ[i]) h.pla_index = i;
+    { extern int pla_state_index(void); h.pla_index = pla_state_index(); }
     memcpy(h.sid, sid_shadow, 32);
     h.ntsc = vic_ntsc ? 1 : 0;
     FIL f; UINT n;
@@ -102,8 +101,7 @@ bool state_load(int slot) {
     // interrupt timestamps are relative to this session's cycle counter
     cpu.cia1.irq_time = cpu.cia2.irq_time = cpu.cia1.irq_clear_time = cpu.cia2.irq_clear_time = cia_abs - 1000;
     cpu.cia1.fast = cpu.cia2.fast = 0;
-    cpu.plamap_r = (rarray_t *)&PLA_READ[h.pla_index & 7];
-    cpu.plamap_w = (warray_t *)&PLA_WRITE[h.pla_index & 7];
+    { extern void pla_set_plain(int); pla_set_plain(h.pla_index & 7); }
     if (cart_mode) pla_cart_changed();       // the cartridge in now, mapped by the port bits
     for (int i = 0; i < 25; i++) { sid_shadow[i] = h.sid[i]; playSID.setreg(i, h.sid[i]); }
     if ((h.ntsc != 0) != vic_ntsc) c64_SetNTSC(h.ntsc != 0, false);   // the machine the state was saved on

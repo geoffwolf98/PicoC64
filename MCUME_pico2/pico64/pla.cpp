@@ -119,13 +119,37 @@ void w_ram( uint32_t address, uint8_t value )	{
 //   ROMH $A000  HIRAM & !EXROM & !GAME (16K)    (Ultimax: at $E000, always)
 //   16K: $D000 is RAM for LORAM=1 HIRAM=0 CHAREN=0 (the character ROM needs HIRAM there)
 //   Ultimax: $0000-$0FFF RAM, $D000 I/O, the rest open; writes outside RAM and I/O go nowhere
+// PicoC64: the CPU always reads its memory map from these RAM copies (cart_r/cart_w), with or
+// without a cartridge: the standard tables are in flash, and a lookup on every memory access
+// there competes for the XIP cache. Without a cartridge only pages $A0-$FF (reads) and $D0-$FF
+// (writes) differ between the eight port settings, so a bank switch copies just those.
 static rarray_t cart_r;
 static warray_t cart_w;
-static int cart_cfg = -1;
+static int cart_cfg = -1;               // port setting the cartridge map was built for (-1: none)
+static int map_cfg = -1;                // port setting the plain map holds (-1: none, or the cartridge's)
 void cpuport_update(void);
+static void pla_plain_map(uint8_t cfg) {
+	if ((int)cfg != map_cfg) {
+		if (map_cfg < 0) {
+			memcpy(cart_r, PLA_READ[cfg], sizeof(cart_r));
+			memcpy(cart_w, PLA_WRITE[cfg], sizeof(cart_w));
+		} else {
+			memcpy(&cart_r[0xA0], &PLA_READ[cfg][0xA0], 0x60 * sizeof(cart_r[0]));
+			memcpy(&cart_w[0xD0], &PLA_WRITE[cfg][0xD0], 0x30 * sizeof(cart_w[0]));
+		}
+		map_cfg = cfg;
+		cart_cfg = -1;                  // the cartridge map is gone
+	}
+	cpu.plamap_r = (rarray_t*)&cart_r;
+	cpu.plamap_w = (warray_t*)&cart_w;
+}
+// savestate.cpp: the port setting to record (7 with a cartridge in, as before), and to restore
+int pla_state_index(void) { return (cart_mode == 0 && map_cfg >= 0) ? map_cfg : 7; }
+void pla_set_plain(int cfg) { pla_plain_map((uint8_t)(cfg & 7)); }
 static void pla_cart_map(uint8_t cfg) {
 	if ((int)cfg != cart_cfg) {
 		cart_cfg = cfg;
+		map_cfg = -1;                   // the plain map is gone
 		if (cart_mode == 3) {           // CART_ULTIMAX: the port bits do not matter
 			for (int p = 0; p < 256; p++) {
 				if (p < 0x10 || (p >= 0xD0 && p < 0xE0)) { cart_r[p] = PLA_READ[7][p]; cart_w[p] = PLA_WRITE[7][p]; }
@@ -156,8 +180,7 @@ void cpuport_update(void) {
 	cpu.RAM[1] = (cpuport_data & dir) | (~dir & (0x17 | (cpuport_level & 0xC8)));
 	uint8_t cfg = (cpuport_data | ~dir) & 0x07;
 	if (cart_mode) { pla_cart_map(cfg); return; }
-	cpu.plamap_r = (rarray_t*)&PLA_READ[cfg];
-	cpu.plamap_w = (warray_t*)&PLA_WRITE[cfg];
+	pla_plain_map(cfg);
 }
 void w_ramz( uint32_t address, uint8_t value )	{ 
 	if (address == 1) { cpuport_data = value; cpuport_update(); return; }
@@ -628,5 +651,5 @@ void resetPLA(void) {
 	cpu._game = (cart_mode == 2 || cart_mode == 3) ? 0 : 1;
 	cart_cfg = -1;
 	if (cart_mode) pla_cart_map(7);
-	else { cpu.plamap_r = (rarray_t*)&PLA_READ[0x07]; cpu.plamap_w = (warray_t*)&PLA_WRITE[0x07]; }
+	else pla_plain_map(7);
 }

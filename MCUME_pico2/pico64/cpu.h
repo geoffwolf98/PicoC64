@@ -116,6 +116,7 @@ void cpu_reset();
 void cpu_nmi();
 void cpu_clearNmi();
 void cpu_clock(int cycles);
+int cpu_clock_fill(int n);		// n x cpu_clock(1), stopping if a bad line starts
 void cpu_setExactTiming();
 void cpu_disableExactTiming();
 

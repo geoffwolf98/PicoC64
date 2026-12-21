@@ -1496,6 +1496,16 @@ static uint16_t snd_nb_samples;         // total nb samples (mono) later divided
 static uint16_t snd_sample_ptr = 0;     // sample index
 static audio_sample * audio_buffers[2]; // pointers to 2 samples buffers 
 static volatile int cur_audio_buffer;
+#ifdef AUDIODIAG
+// core 1 audio diagnostics: half-buffers played, refills missed, time spent refilling, longest gap
+static volatile uint32_t ad_flips, ad_missed, ad_busy, ad_gap;
+void audio_diag(uint32_t *missed, uint32_t *busy_us, uint32_t *gap_us) {
+  *missed = ad_missed; *busy_us = ad_busy; *gap_us = ad_gap; ad_busy = 0; ad_gap = 0;
+}
+#define AD_FLIP() ad_flips++
+#else
+#define AD_FLIP()
+#endif
 static volatile int last_audio_buffer;
 #ifdef AUDIO_3DMA
 static uint32_t single_sample = 0;
@@ -1512,7 +1522,7 @@ static int pwm_dma_chan;
 #ifdef AUDIO_1DMA
 static void __isr __time_critical_func(AUDIO_isr)()
 {
-  cur_audio_buffer = 1 - cur_audio_buffer;  
+  cur_audio_buffer = 1 - cur_audio_buffer;  AD_FLIP();
   dma_hw->ch[pwm_dma_chan].al3_read_addr_trig = (intptr_t)audio_buffers[cur_audio_buffer];
   dma_hw->ints1 = (1u << pwm_dma_chan);   
 }
@@ -1521,7 +1531,7 @@ static void __isr __time_critical_func(AUDIO_isr)()
 #ifdef AUDIO_3DMA
 static void __isr __time_critical_func(AUDIO_isr)()
 {
-  cur_audio_buffer = 1 - cur_audio_buffer;  
+  cur_audio_buffer = 1 - cur_audio_buffer;  AD_FLIP();
   dma_hw->ch[sample_dma_chan].al1_read_addr = (intptr_t)audio_buffers[cur_audio_buffer];
   dma_hw->ch[trigger_dma_chan].al3_read_addr_trig = (intptr_t)&single_sample_ptr;
   dma_hw->ints1 = (1u << trigger_dma_chan);
@@ -1536,12 +1546,27 @@ void pwm_audio_retime(void) {
 }
 static void pwm_audio_handle_buffer(void)
 {
+#ifdef AUDIODIAG
+  static uint32_t last_seen;
+  uint32_t t0 = time_us_32();
+  if (last_seen && t0 - last_seen > ad_gap) ad_gap = t0 - last_seen;
+  last_seen = t0;
+#endif
   if (last_audio_buffer == cur_audio_buffer) {
     return;
   }
   audio_sample *buf = audio_buffers[last_audio_buffer];
   last_audio_buffer = cur_audio_buffer;
+#ifdef AUDIODIAG
+  static uint32_t last_flips;
+  uint32_t f = ad_flips;
+  if (f - last_flips > 1) ad_missed += f - last_flips - 1;
+  last_flips = f;
+#endif
   fillsamples(buf, snd_nb_samples);
+#ifdef AUDIODIAG
+  ad_busy += time_us_32() - t0;
+#endif
   if (audio_mute) memset(buf, 0, snd_nb_samples * sizeof(audio_sample));
 }
 
