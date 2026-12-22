@@ -115,7 +115,16 @@ extern struct tcpu cpu;
 void cpu_reset();
 void cpu_nmi();
 void cpu_clearNmi();
-void cpu_clock(int cycles);
+// PicoC64: cycles the CPU is owed (<= 0: it has run ahead). The VIC hands out cycles one or a few
+// at a time; most of the time that only adds to the count, so that part is inline and the
+// instruction loop is called only when an instruction is due.
+extern int cpu_owed;
+void cpu_run_owed(void);
+static inline void cpu_clock(int cycles) {
+  cpu.lineCyclesAbs += cycles;
+  cpu_owed += cycles;
+  if (cpu_owed > 0) cpu_run_owed();
+}
 int cpu_clock_fill(int n);		// n x cpu_clock(1), stopping if a bad line starts
 void cpu_setExactTiming();
 void cpu_disableExactTiming();

@@ -243,23 +243,25 @@ static void cia_cycle(tcia &c, uint32_t now)
 // state, no interrupt delay in flight. Returns 0 if the next cycle must be stepped.
 static inline int steady_cycles(const tcia &c, int n)
 {
-	if (c.clear_ir_delay | c.trigger_tb_bug) return 0;
+	// only the low bits of the delay lines are ever looked at: older history is ignored, so a
+	// program that keeps polling $DC0D/$DD0D or a fast timer gets back here in 3 cycles, not 8
+	if ((c.clear_ir_delay & 7) | c.trigger_tb_bug) return 0;
 	if (c.icr & c.int_mask) {
 		// an interrupt left pending: every cycle sets bit 0 of the delay lines and shifts it on,
-		// so between cycles they read $FE, and nothing changes but the timers
-		if (c.set_ir_delay != 0xfe || c.irq_delay != 0xfe || !(c.icr & 0x80) || !c.irq_line) return 0;
-	} else if (c.set_ir_delay | c.irq_delay) return 0;
+		// so between cycles bit 1 is set, and nothing changes but the timers
+		if (!(c.set_ir_delay & 2) || !(c.irq_delay & 2) || !(c.icr & 0x80) || !c.irq_line) return 0;
+	} else if ((c.set_ir_delay | c.irq_delay) & 3) return 0;
 
 	int k = n;
 	if (!c.ta.idle) {
-		if ((c.cra & 0x21) != 0x01 || c.ta.count_delay != 0xff || c.ta.load_delay ||
-		    c.ta.oneshot_delay != ((c.cra & 8) ? 0xff : 0)) return 0;
+		if ((c.cra & 0x21) != 0x01 || (c.ta.count_delay & 3) != 3 || (c.ta.load_delay & 7) ||
+		    (c.ta.oneshot_delay & 1) != ((c.cra >> 3) & 1)) return 0;
 		if (c.ta.counter <= 1) return 0;
 		if (k > c.ta.counter - 1) k = c.ta.counter - 1;
 	}
 	if (!c.tb.idle) {
-		if ((c.crb & 0x61) != 0x01 || c.tb.count_delay != 0xff || c.tb.load_delay ||
-		    c.tb.oneshot_delay != ((c.crb & 8) ? 0xff : 0)) return 0;
+		if ((c.crb & 0x61) != 0x01 || (c.tb.count_delay & 3) != 3 || (c.tb.load_delay & 7) ||
+		    (c.tb.oneshot_delay & 1) != ((c.crb >> 3) & 1)) return 0;
 		if (c.tb.counter <= 1) return 0;
 		if (k > c.tb.counter - 1) k = c.tb.counter - 1;
 	}

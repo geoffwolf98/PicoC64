@@ -438,6 +438,10 @@ double SID::I0(double x)
 // to slightly below 20kHz. This constraint ensures that the FIR table is
 // not overfilled.
 // ----------------------------------------------------------------------------
+// PicoC64: called at start and on a PAL/NTSC change only, so kept in flash
+#ifndef HOST
+__attribute__((section(".flashtext.sid"), noinline))
+#endif
 bool SID::set_sampling_parameters(double clock_freq, sampling_method method,
 				  double sample_freq, double pass_freq,
 				  double filter_scale)
@@ -736,17 +740,9 @@ void SID::clock(cycle_count delta_t)
 // ----------------------------------------------------------------------------
 int SID::clock(cycle_count& delta_t, short* buf, int n, int interleave)
 {
-  switch (sampling) {
-  default:
-  case SAMPLE_FAST:
-    return clock_fast(delta_t, buf, n, interleave);
-  case SAMPLE_INTERPOLATE:
-    return clock_interpolate(delta_t, buf, n, interleave);
-  case SAMPLE_RESAMPLE_INTERPOLATE:
-    return clock_resample_interpolate(delta_t, buf, n, interleave);
-  case SAMPLE_RESAMPLE_FAST:
-    return clock_resample_fast(delta_t, buf, n, interleave);
-  }
+  // PicoC64: only SAMPLE_FAST is used; not referring to the others keeps them (and the single
+  // cycle clock) out of the firmware, which saves about 2 KB of RAM
+  return clock_fast(delta_t, buf, n, interleave);
 }
 
 // ----------------------------------------------------------------------------

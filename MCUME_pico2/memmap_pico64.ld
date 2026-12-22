@@ -60,7 +60,9 @@ SECTIONS
          * FLASH ... we will include any thing excluded here in .data below by default */
         *(.init)
         *libgcc.a:cmse_nonsecure_call.o
-        *(EXCLUDE_FILE(*libgcc.a: *libc.a:*lib_a-mem*.o *libm.a: *cpu.cpp.o *drive1541.cpp.o *vic.cpp.o *sid.cpp.o *cia1.cpp.o *cia2.cpp.o *pla.cpp.o *reSID.cpp.o) .text*)
+        *(EXCLUDE_FILE(*libgcc.a: *libc.a:*lib_a-mem*.o *libg.a:libc_a-memcpy.o *libg.a:libc_a-memset.o *libm.a: *cpu.cpp.o *drive1541.cpp.o *vic.cpp.o *sid.cpp.o *cia1.cpp.o *cia2.cpp.o *pla.cpp.o *reSID.cpp.o) .text*)
+        /* PicoC64: rarely used code from the files above (PICOC64_COLD), kept in flash */
+        *(.flashtext*)
         *(.fini)
         /* Pull all c'tors into .text */
         *crtbegin.o(.ctors)

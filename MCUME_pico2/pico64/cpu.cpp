@@ -2582,7 +2582,13 @@ OPCODE void opPATCHF2(void) {
 
 typedef void (*op_ptr_t)( void );
 
-static const op_ptr_t opcodetable[256] = {
+// in RAM: read for every instruction (GCC moves an unwritten table to flash, so the section is named)
+#ifdef HOST
+#define OPC_IN_RAM
+#else
+#define OPC_IN_RAM __attribute__((section(".time_critical.opcodetable")))
+#endif
+static op_ptr_t opcodetable[256] OPC_IN_RAM = {
   /*        	0   	1   	2   	3   	4   	5   	6   	7   	8	   9   		A   	B   	C   	D   	E   	F */
   /* 0  */    op0x0 , op0x1,  opPATCH02 , op0x3,  op0x4 , op0x5,  op0x6,  op0x7,  op0x8,  op0x9,  op0xA,  op0xB , op0xC , op0xD , op0xE , op0xF,
   /* 1  */    op0x10, op0x11, opKIL , op0x13, op0x14, op0x15, op0x16, op0x17, op0x18, op0x19, op0x1A, op0x1B, op0x1C, op0x1D, op0x1E, op0x1F,
@@ -2622,25 +2628,6 @@ static const uint8_t cyclesTable[256] =
 	2, 5, 2, 8, 4, 4, 6, 6, 2, 4, 2, 7, 5, 5, 7, 7   // $F0
 };
 
-static const uint8_t writeCycleTable[256] =
-{
-    3, 0, 0, 2, 0, 0, 2, 2, 1, 0, 0, 0, 0, 0, 2, 2, // $00
-    0, 0, 0, 2, 0, 0, 2, 2, 0, 0, 0, 2, 0, 0, 2, 2, // $10
-    2, 0, 0, 2, 0, 0, 2, 2, 0, 0, 0, 0, 0, 0, 2, 2, // $20
-    0, 0, 0, 2, 0, 0, 2, 2, 0, 0, 0, 2, 0, 0, 2, 2, // $30
-    0, 0, 0, 2, 0, 0, 2, 2, 1, 0, 0, 0, 0, 0, 2, 2, // $40
-    0, 0, 0, 2, 0, 0, 2, 2, 0, 0, 0, 2, 0, 0, 2, 2, // $50
-    0, 0, 0, 2, 0, 0, 2, 2, 0, 0, 0, 0, 0, 0, 2, 2, // $60
-    0, 0, 0, 2, 0, 0, 2, 2, 0, 0, 0, 2, 0, 0, 2, 2, // $70
-    0, 1, 0, 1, 1, 1, 1, 1, 0, 0, 0, 0, 1, 1, 1, 1, // $80
-    0, 1, 0, 1, 1, 1, 1, 1, 0, 1, 0, 1, 1, 1, 1, 1, // $90
-    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, // $A0
-    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, // $B0
-    0, 0, 0, 2, 0, 0, 2, 2, 0, 0, 0, 0, 0, 0, 2, 2, // $C0
-    0, 0, 0, 2, 0, 0, 2, 2, 0, 0, 0, 2, 0, 0, 2, 2, // $D0
-    0, 0, 0, 2, 0, 0, 2, 2, 0, 0, 0, 0, 0, 0, 2, 2, // $E0
-    0, 0, 0, 2, 0, 0, 2, 2, 0, 0, 0, 2, 0, 0, 2, 2  // $F0
-};
 
 
 void cpu_nmi() {
@@ -2738,8 +2725,8 @@ static inline void nmi_hijack(uint32_t start) {
 	}
 }
 
-static int c = 0;					// cycles the CPU is owed (<= 0 between calls: it ran ahead)
-static int writeCycles = 0;
+int cpu_owed = 0;					// cycles the CPU is owed (<= 0 between calls: it ran ahead)
+#define c cpu_owed
 
 // one instruction (or interrupt sequence), with the CIAs and the drive clocked along
 static inline __attribute__((always_inline)) void cpu_step(void) {   // one caller: cpu_clock
@@ -2781,11 +2768,12 @@ static inline __attribute__((always_inline)) void cpu_step(void) {   // one call
 			cia_in_insn = true;
 			opcodetable[opcode]();
 			cia_in_insn = false;
-			writeCycles = writeCycleTable[opcode];
 			// sampling cycle: the last cycle; a branch taken without crossing a page samples
 			// on its operand cycle (2), so an IRQ in its 3rd cycle waits one instruction
 			int_check_time = start + (((opcode & 0x1f) == 0x10 && cpu.ticks == 3) ? 2 : cpu.ticks);
-			int_check_i = (opcode == 0x58 || opcode == 0x78 || opcode == 0x28) ? i_before
+			// CLI, SEI and PLP sample with the old I flag (the KERNAL disk traps can change it as well,
+			// but those sample the new one)
+			int_check_i = ((opcode & 0x8F) == 0x08 && opcode != 0x08) ? i_before
 			            : (cpu.cpustatus & FLAG_INTERRUPT);
 			if (opcode == 0x00) {				// BRK: NMI hijack, no polling at its end
 				nmi_hijack(start);
@@ -2806,9 +2794,7 @@ noOpcode:
 	};
 }
 
-void cpu_clock(int cycles) {
-	cpu.lineCyclesAbs += cycles;
-	c += cycles;
+void cpu_run_owed(void) {
 	while (c > 0) cpu_step();
 }
 
@@ -2827,6 +2813,7 @@ int cpu_clock_fill(int n) {
 	}
 	return used;
 }
+#undef c
 
 //Enable "ExactTiming" Mode
 void cpu_setExactTiming() {

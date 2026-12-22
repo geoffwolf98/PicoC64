@@ -1524,8 +1524,11 @@ void emu_DrawVsync(void)
             extern void audio_diag(uint32_t *, uint32_t *, uint32_t *);
             uint32_t miss, busy, gap;
             audio_diag(&miss, &busy, &gap);
-            static char adbuf[40];
-            snprintf(adbuf, sizeof(adbuf), "SND %3lu%% MISS %-5lu GAP %4lums", (unsigned long)(busy / 20000), (unsigned long)miss, (unsigned long)(gap / 1000));
+            extern void digi_diag(int *, int *, int *);
+            int dr, dl, dn;
+            digi_diag(&dr, &dl, &dn);
+            static char adbuf[44];
+            snprintf(adbuf, sizeof(adbuf), "SND%3lu%% M%lu G%lu R%3d%% L%-4d N%-3d", (unsigned long)(busy / 20000), (unsigned long)miss, (unsigned long)(gap / 1000), dr, dl, dn);
             if (scales[scale_mode].H == 240 && !fb_dma_busy) {
                 lcd_set_text_colors(YELLOW, BLACK);
                 lcd_set_cursor(0, 308);

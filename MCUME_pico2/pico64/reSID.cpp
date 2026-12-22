@@ -26,6 +26,7 @@
  */
 #include "reSID.h"
 #include <math.h>
+#include <stdint.h>
 
 #define CLOCKFREQ 985248
 
@@ -57,37 +58,87 @@ void AudioPlaySID::stop(void)
 
 /* PicoC64: $D418 (volume) writes with their C64 cycle, for sample playback ("digis").
  * The SID is emulated on core 1 in blocks, as the audio buffer needs more samples, while the
- * C64 runs on core 0; a register written at once only takes effect at the next block, so
- * thousands of volume writes a second all collapsed into one per block. Core 0 queues each
- * volume write with its cycle (cia_abs); core 1 runs the SID up to that cycle, writes it, and
- * goes on. C64 time is mapped to SID time with a delay of DIGI_LAT cycles, which covers core 0
- * running a frame ahead or behind real time; the mapping follows drift once a buffer
- * and starts again after a gap or a big jump (menu, turbo, a slow frame). Other registers are
- * still written at once, so reads (voice 3 as a random number source) are unchanged. */
-#define DIGI_Q 512                        // queued volume writes (about 60 ms of an 8 kHz digi)
-#define DIGI_LAT 24000                    // C64 cycles of delay: about 1.2 frames
-static uint32_t digi_ts[DIGI_Q];
-static uint8_t digi_val[DIGI_Q];
+ * C64 runs on core 0 a frame at a time; a register written at once only takes effect at the
+ * next block, so thousands of volume writes a second all collapsed into one per block. Core 0
+ * queues each volume write with its cycle (cia_abs). Core 1 keeps a playback position in C64
+ * cycles (digi_pos) some way behind cia_abs, and applies each write when the position gets there.
+ * The position moves at digi_ratio C64 cycles per SID cycle, steered so that it follows the
+ * C64's real speed: the audio clock is not exact, and a heavy game can run below 100%. The
+ * ratio changes smoothly, so the writes keep their spacing. Other registers are still written
+ * at once, so reads (voice 3 as a random number source) are unchanged. */
+#define DIGI_Q 1024                       // queued volume writes (samples come every ~100 cycles)
+#define DIGI_MARGIN 14000                 // smallest distance to keep behind the C64, cycles
+#define DIGI_START 24000                  // distance after a restart
+#define DIGI_LEADS 8                      // blocks looked back on (46 ms: over two frames)
+extern uint32_t cia_abs;
+static uint32_t digi_q[DIGI_Q];           // cycle (low 24 bits) << 8 | value
 static volatile uint16_t digi_head = 0, digi_tail = 0;   // core 1 reads at head, core 0 adds at tail
-static uint32_t sid_now = 0;               // SID cycles run so far (core 1)
-static uint32_t digi_offset = 0;           // C64 cycle - SID cycle
-static bool digi_synced = false;
-static uint32_t digi_idle = 0;             // SID cycles since the queue was last used
-static volatile bool digi_flush = false;   // set by reset() on core 0; core 1 empties the queue
+static volatile bool digi_flush = true;   // set on core 0; core 1 empties the queue and restarts
+static uint32_t digi_pos = 0, digi_frac = 0;             // playback position, C64 cycles (16.16)
+static uint32_t digi_ratio = 65536;       // C64 cycles per SID cycle, 16.16
+static float digi_integ = 0;
+static int32_t digi_lead[DIGI_LEADS];
+static uint8_t digi_li = 0;
+#ifdef AUDIODIAG
+// samples: slowest playback ratio (%), writes applied over 300 cycles late, restarts, since last asked
+static volatile int dd_ratio = 100, dd_late, dd_restart;
+void digi_diag(int *ratio, int *late, int *restarts) {
+	*ratio = dd_ratio; *late = dd_late; *restarts = dd_restart;
+	dd_ratio = 999; dd_late = 0; dd_restart = 0;
+}
+#endif
 
 void AudioPlaySID::digi_write(uint32_t ts, uint8_t val)
 {
 	uint16_t t = digi_tail, n = (t + 1) & (DIGI_Q - 1);
 	if (n == digi_head) {                  // full (core 1 stalled): the newest entry takes the new
-		t = (t - 1) & (DIGI_Q - 1);        // value; it is far from the head core 1 is reading
-		digi_ts[t] = ts;
-		digi_val[t] = val;
+		digi_q[(t - 1) & (DIGI_Q - 1)] = ts << 8 | val;   // value; it is far from the head
 		return;
 	}
-	digi_ts[t] = ts;
-	digi_val[t] = val;
+	digi_q[t] = ts << 8 | val;
 	__sync_synchronize();
 	digi_tail = n;
+}
+
+static void digi_restart(uint32_t now)
+{
+	digi_pos = now - DIGI_START; digi_frac = 0;
+#ifdef AUDIODIAG
+	dd_restart++;
+#endif
+	for (int i = 0; i < DIGI_LEADS; i++) digi_lead[i] = DIGI_START;
+}
+
+// once a block: steer the playback position
+static void digi_steer(void)
+{
+	uint32_t now = *(volatile uint32_t *)&cia_abs;
+	int32_t lead = (int32_t)(now - digi_pos);
+	if (digi_flush) {
+		digi_head = digi_tail; digi_flush = false; digi_integ = 0;
+		digi_restart(now); return;
+	}
+	if (lead < -2000 || lead > 90000) {    // the C64 stopped (menu) or raced ahead (turbo)
+		digi_restart(now); return;
+	}
+	// the lead swings by up to a frame, as core 0 works a frame at a time and then waits: steer
+	// by its smallest recent value
+	digi_lead[digi_li] = lead; digi_li = (digi_li + 1) % DIGI_LEADS;
+	int32_t m = digi_lead[0];
+	for (int i = 1; i < DIGI_LEADS; i++) if (digi_lead[i] < m) m = digi_lead[i];
+	float e = m - DIGI_MARGIN;
+	// gentle near the target (the smallest value wobbles by a block), firm when running dry
+	float p = e * 0.5e-6f;
+	if (e < -4000) p += (e + 4000) * 8e-6f;
+	else if (e > 12000) p += (e - 12000) * 4e-6f;
+	digi_integ += p * 0.03f;
+	if (digi_integ > 0.3f) digi_integ = 0.3f; else if (digi_integ < -0.5f) digi_integ = -0.5f;
+	float r = 1.0f + p + digi_integ;
+	if (r < 0.4f) r = 0.4f; else if (r > 1.4f) r = 1.4f;
+	digi_ratio = (uint32_t)(r * 65536.0f);
+#ifdef AUDIODIAG
+	if ((int)(r * 100) < dd_ratio) dd_ratio = (int)(r * 100);
+#endif
 }
 
 void AudioPlaySID::update(float samplerate, void * stream, int len) {
@@ -96,41 +147,30 @@ void AudioPlaySID::update(float samplerate, void * stream, int len) {
 
 	short int *out = (short int *)stream;
 	int pos = 0;
-	if (digi_flush) { digi_head = digi_tail; digi_synced = false; digi_flush = false; }
-	// follow drift between the C64's pace and the audio clock (about 0.3%): once a buffer, keep
-	// the newest queued write about DIGI_LAT cycles ahead of the SID
-	if (digi_synced && digi_head != digi_tail) {
-		__sync_synchronize();
-		int32_t lead = (int32_t)(digi_ts[(digi_tail - 1) & (DIGI_Q - 1)] - digi_offset - sid_now);
-		int32_t err = lead - DIGI_LAT;
-		if (err > 2000 || err < -2000) digi_offset += err / 16;
-	}
+	digi_steer();
 	while (pos < len) {
-		bool have = digi_head != digi_tail;
 		cycle_count step = csdelta;            // more than a buffer's worth: stops when full
-		if (have) {
+		if (digi_head != digi_tail) {
 			__sync_synchronize();
-			uint32_t ts = digi_ts[digi_head];
-			if (!digi_synced || digi_idle > 4 * DIGI_LAT) { digi_offset = ts - (sid_now + DIGI_LAT); digi_synced = true; }
-			int32_t when = (int32_t)(ts - digi_offset - sid_now);
-			if (when < -DIGI_LAT || when > 4 * DIGI_LAT) {      // a jump: map it afresh
-				digi_offset = ts - (sid_now + DIGI_LAT);
-				when = DIGI_LAT;
-			}
-			digi_idle = 0;
+			uint32_t q = digi_q[digi_head];
+			int32_t when = (int32_t)((q & 0xffffff00) - (digi_pos << 8)) >> 8;   // C64 cycles to go
 			if (when <= 0) {                   // due now (or late)
-				sidptr->write(0x18, digi_val[digi_head]);
+				sidptr->write(0x18, q & 0xff);
+#ifdef AUDIODIAG
+				if (when < -300) dd_late++;
+#endif
 				digi_head = (digi_head + 1) & (DIGI_Q - 1);
 				continue;
 			}
-			if (when < step) step = when;
+			if (when < 2 * step) {             // in SID cycles, rounded up
+				uint32_t k = (((uint32_t)when << 16) - digi_frac + digi_ratio - 1) / digi_ratio;
+				if ((cycle_count)k < step) step = k;
+			}
 		}
 		cycle_count d = step;
-		int n = sidptr->clock(d, out + pos, len - pos);
-		pos += n;
-		uint32_t used = (uint32_t)(step - d);
-		sid_now += used;
-		if (!have) digi_idle += used;
+		pos += sidptr->clock(d, out + pos, len - pos);
+		uint64_t adv = (uint64_t)(uint32_t)(step - d) * digi_ratio + digi_frac;
+		digi_pos += (uint32_t)(adv >> 16); digi_frac = adv & 0xffff;
 		if (d > 0) break;                      // buffer full
 	}
 }

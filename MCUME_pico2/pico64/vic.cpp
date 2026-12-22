@@ -72,6 +72,13 @@
 #define BORDER_RIGHT          0
 
 typedef uint16_t tpixel;
+// PicoC64: code from this file runs from RAM (memmap_pico64.ld); this keeps rarely used parts
+// in flash: the invalid modes 5-7 (they only draw black)
+#ifdef HOST
+#define PICOC64_COLD
+#else
+#define PICOC64_COLD __attribute__((section(".flashtext.vic"), noinline))
+#endif
 
 // PicoC64: cycle budget of a PAL line as on the VIC-II (63 cycles): sprite 3-7 DMA zone (10),
 // 4 cycles, 40 c-access cycles (stolen on a bad line, plus 3 cycles of BA before them),
@@ -345,6 +352,30 @@ void mode1 (tpixel *p, const tpixel *pe, uint16_t *spl, const uint16_t vc) {
 
       x++;
 
+      // PicoC64: no sprite pixel in this character: draw it as the sprite-free path does
+      // (the per-pixel sprite tests below would give the same colours)
+      if (pe - p >= 8 && !(spl[0] | spl[1] | spl[2] | spl[3] | spl[4] | spl[5] | spl[6] | spl[7])) {
+        spl += 8;
+        if (chr == 0) {
+          const uint16_t c0 = cpu.vic.palette[colors[0]];
+          p[0] = c0; p[1] = c0; p[2] = c0; p[3] = c0; p[4] = c0; p[5] = c0; p[6] = c0; p[7] = c0;
+        } else if ((fgcol & 0x08) == 0) {
+          const uint16_t c0 = cpu.vic.palette[colors[0]], c3 = cpu.vic.palette[colors[3]];
+          p[0] = (chr & 0x80) ? c3 : c0; p[1] = (chr & 0x40) ? c3 : c0;
+          p[2] = (chr & 0x20) ? c3 : c0; p[3] = (chr & 0x10) ? c3 : c0;
+          p[4] = (chr & 0x08) ? c3 : c0; p[5] = (chr & 0x04) ? c3 : c0;
+          p[6] = (chr & 0x02) ? c3 : c0; p[7] = (chr & 0x01) ? c3 : c0;
+        } else {
+          uint16_t px;
+          px = cpu.vic.palette[colors[(chr >> 6) & 3]]; p[0] = px; p[1] = px;
+          px = cpu.vic.palette[colors[(chr >> 4) & 3]]; p[2] = px; p[3] = px;
+          px = cpu.vic.palette[colors[(chr >> 2) & 3]]; p[4] = px; p[5] = px;
+          px = cpu.vic.palette[colors[chr & 3]];        p[6] = px; p[7] = px;
+        }
+        p += 8;
+        continue;
+      }
+
       if ((fgcol & 0x08) == 0) { //Zeichen ist HIRES
 
         unsigned m = min(8, pe - p);
@@ -464,6 +495,13 @@ void mode1 (tpixel *p, const tpixel *pe, uint16_t *spl, const uint16_t vc) {
 	  }
 
       x++;
+
+      if (chr == 0) {                        // PicoC64: an empty cell, whichever kind
+        p[0] = bgcol; p[1] = bgcol; p[2] = bgcol; p[3] = bgcol;
+        p[4] = bgcol; p[5] = bgcol; p[6] = bgcol; p[7] = bgcol;
+        p += 8;
+        continue;
+      }
 
       if ((c & 0x08) == 0) { //Zeichen ist HIRES
         fgcol = cpu.vic.palette[c & 0x07];
@@ -946,7 +984,7 @@ void mode4 (tpixel *p, const tpixel *pe, uint16_t *spl, const uint16_t vc) {
 /* Ungültige Modi ************************************************************************************/
 /*****************************************************************************************************/
 
-void mode5 (tpixel *p, const tpixel *pe, uint16_t *spl, const uint16_t vc) {
+PICOC64_COLD void mode5 (tpixel *p, const tpixel *pe, uint16_t *spl, const uint16_t vc) {
 
   /*
     Ungültiger Textmodus (ECM/BMM/MCM=1/0/1)
@@ -1105,7 +1143,7 @@ void mode5 (tpixel *p, const tpixel *pe, uint16_t *spl, const uint16_t vc) {
   while (x<40) {BADLINE(x); x++;}
 }
 /*****************************************************************************************************/
-void mode6 (tpixel *p, const tpixel *pe, uint16_t *spl, const uint16_t vc) {
+PICOC64_COLD void mode6 (tpixel *p, const tpixel *pe, uint16_t *spl, const uint16_t vc) {
   /*
     Ungültiger Bitmap-Modus 1 (ECM/BMM/MCM=1/1/0)
 
@@ -1202,7 +1240,7 @@ void mode6 (tpixel *p, const tpixel *pe, uint16_t *spl, const uint16_t vc) {
   while (x<40) {BADLINE(x); x++;}
 }
 /*****************************************************************************************************/
-void mode7 (tpixel *p, const tpixel *pe, uint16_t *spl, const uint16_t vc) {
+PICOC64_COLD void mode7 (tpixel *p, const tpixel *pe, uint16_t *spl, const uint16_t vc) {
  
   /*
     Ungültiger Bitmap-Modus 2 (ECM/BMM/MCM=1/1/1)
@@ -1334,6 +1372,7 @@ static tpixel linebuffer[SCREEN_WIDTH*3];
 // A sprite chain ends and restarts on the same line, which sprite multiplexers rely on; an
 // expanded sprite whose $D017 bit is set after its first line shows row 0 only once (41 lines).
 static uint8_t spr_dma, spr_ff = 0xff, spr_mcbase[8];
+static int spl_lo = 0, spl_hi = SPRITE_MAX_X;   // part of spriteLine[] that may not be zero
 
 static void sprites_cycle15(void) {          // at the start of each line
   if (!spr_dma) return;
@@ -1362,17 +1401,18 @@ static inline void c55_write(int a) {       // from vic_write, before R[a] chang
 }
 
 static void sprites_cycle55(int r) {         // before the CPU runs cycles 55-63
-  uint8_t ye = c55_reg(0x17), on = c55_reg(0x15), y[8];
-  for (int i = 0; i < 8; i++) y[i] = c55_reg(i * 2 + 1);
-  c55_done = true; c55_mask = 0;
+  uint8_t ye = c55_reg(0x17), on = c55_reg(0x15);
+  c55_done = true;
   spr_ff = (spr_ff ^ ye) | (uint8_t)~ye;
-  for (int i = 0; i < 8; i++) {
+  for (unsigned todo = on & ~spr_dma & 0xff; todo; todo &= todo - 1) {
+    int i = __builtin_ctz(todo);
     uint8_t b = 1 << i;
-    if ((on & b) && !(spr_dma & b) && y[i] == (uint8_t)r) {
+    if (c55_reg(i * 2 + 1) == (uint8_t)r) {
       spr_dma |= b; spr_mcbase[i] = 0;
       if (ye & b) spr_ff &= ~b;
     }
   }
+  c55_mask = 0;
 }
 
 // PicoC64: CPU cycles lost to sprite DMA. Sprite n is fetched in cycles 58+2n and 59+2n (PAL;
@@ -1386,12 +1426,15 @@ static uint8_t dma_lost02, dma_lost37;
 static void end3_clock(int r) {
   sprites_cycle55(r);
   if (vic_ntsc) cpu_clock(2);                // NTSC: cycles 55 and 56 before the BA window
-  uint8_t mask = spr_dma;
-  uint32_t lost = 0;
-  for (int i = 0; i < 8; i++) if ((mask >> i) & 1) lost |= 0x1Fu << (2 * i);
-  int l0 = __builtin_popcount(lost & 0x7);
-  dma_lost02 = __builtin_popcount((lost >> 3) & 0x3F);
-  dma_lost37 = __builtin_popcount((lost >> 9) & 0x3FF);
+  static uint8_t mask = 0, l0 = 0;           // worked out again only when the sprites change
+  if (mask != spr_dma) {
+    mask = spr_dma;
+    uint32_t lost = 0;
+    for (int i = 0; i < 8; i++) if ((mask >> i) & 1) lost |= 0x1Fu << (2 * i);
+    l0 = __builtin_popcount(lost & 0x7);
+    dma_lost02 = __builtin_popcount((lost >> 3) & 0x3F);
+    dma_lost37 = __builtin_popcount((lost >> 9) & 0x3FF);
+  }
   if (3 - l0 > 0) cpu_clock(3 - l0);
   if (l0) cia_clockt(l0);
 }
@@ -1763,7 +1806,9 @@ g-Zugriff
 
 if ( ( (r - FIRSTDISPLAYLINE) < 240 ) && ( (r - FIRSTDISPLAYLINE) >= 0 ) )
   emu_DrawLine16(&linebuffer[SCREEN_WIDTH], SCREEN_WIDTH, SCREEN_HEIGHT, (r - FIRSTDISPLAYLINE));
-  memset(&linebuffer[0],0,SCREEN_WIDTH*3);
+#ifdef LINEPOISON
+  for (int i = 0; i < SCREEN_WIDTH*3; i++) linebuffer[i] = 0xF81F;   // host test: nothing may rely on the old line
+#endif
 
 
 
@@ -1802,7 +1847,9 @@ noDisplayIncRC:
 
   if (cpu.vic.lineHasSprites) {
 	cpu.vic.lineHasSprites = 0;
-    memset(cpu.vic.spriteLine, 0, sizeof(cpu.vic.spriteLine) );
+    // PicoC64: clear only the part the last line's sprites covered
+    if (spl_hi > spl_lo) memset(&cpu.vic.spriteLine[spl_lo], 0, (spl_hi - spl_lo) * sizeof(cpu.vic.spriteLine[0]));
+    spl_lo = SPRITE_MAX_X; spl_hi = 0;
   }
 
   uint32_t spriteYCheck = spr_dma;          // PicoC64: the sprites being fetched this line
@@ -1844,6 +1891,12 @@ noDisplayIncRC:
           cpu.vic.lineHasSprites = 1;
 
           uint16_t * slp = cpu.vic.spriteLine + x; //Sprite-Line-Pointer (x may be < 0, see above)
+          {
+            int w = (cpu.vic.MXE & b) ? 48 : 24, lo = x < 0 ? 0 : x, hi = x + w;
+            if (hi > SPRITE_MAX_X) hi = SPRITE_MAX_X;
+            if (lo < spl_lo) spl_lo = lo;
+            if (hi > spl_hi) spl_hi = hi;
+          }
           uint16_t * const sls = cpu.vic.spriteLine;
           // PicoC64: a sprite near the right edge (X up to 343, 48 pixels when expanded) ran past
           // spriteLine[] into lineMemChr[]/lineMemCol[], corrupting the next character rows (Sanxion)
@@ -2013,7 +2066,7 @@ void vic_displaySimpleModeScreen(void) {
 }
 
 
-void vic_do_simple(void) {
+PICOC64_COLD void vic_do_simple(void) {
   uint16_t vc;
   int cycles = 0;
 
@@ -2262,7 +2315,7 @@ uint8_t vic_read(uint32_t address) {
 /*****************************************************************************************************/
 /*****************************************************************************************************/
 
-void resetVic(void) {
+PICOC64_COLD void resetVic(void) {
   enableCycleCounter();
 
   cpu.vic.intRasterLine = 0;
