@@ -674,11 +674,6 @@ INLINEOP void jmp() {
 	cpu.pc = cpu.ea;
 }
 
-INLINEOP void jsr() {
-	push16(cpu.pc - 1);
-	cpu.pc = cpu.ea;
-}
-
 INLINEOP void lda() {
 	cpu.a = getvalue();
 
@@ -1279,8 +1274,11 @@ OPCODE void op0x1F(void) { //undocumented
 
 OPCODE void op0x20(void) {
 	cpu.ticks = 6;
-	abso();
-	jsr();
+	// PicoC64: the high byte of the address is read after the return address is pushed, so a JSR
+	// that overwrites its own operand on the stack goes where a real 6510 does
+	uint8_t lo = read6502(cpu.pc);
+	push16(cpu.pc + 1);
+	cpu.pc = lo | (read6502(cpu.pc + 1) << 8);
 }
 
 OPCODE void op0x21(void) {

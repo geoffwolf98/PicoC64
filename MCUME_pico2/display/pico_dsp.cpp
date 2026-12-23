@@ -1541,8 +1541,24 @@ static void __isr __time_critical_func(AUDIO_isr)()
 // fill half buffer depending on current position
 volatile bool audio_mute = false;
 // re-apply the PWM audio divider after a CPU clock change
+#ifdef AUDIO_1DMA
+// The PWM runs from the undivided system clock, one period per sample, so a period has clock /
+// sample rate steps: 6803 at 150 MHz (12.7 bits), more when overclocked. It was 255 steps of a
+// divided clock (8 bits), which made quiet music and speech grainy. Samples are signed 16-bit.
+static uint32_t pwm_steps = 255;
+static uint32_t pwm_calc_steps(void) { return (clock_get_hz(clk_sys) + SOUNDRATE / 2) / SOUNDRATE; }
+static inline void pwm_scale(audio_sample *buf, int n) {
+  uint32_t steps = pwm_steps;
+  for (int i = 0; i < n; i++) buf[i] = (audio_sample)(((uint32_t)(buf[i] + 32768) * steps) >> 16);
+}
+#endif
 void pwm_audio_retime(void) {
+#ifdef AUDIO_1DMA
+  pwm_steps = pwm_calc_steps();
+  pwm_set_wrap(pwm_gpio_to_slice_num(AUDIO_PIN), pwm_steps - 1);
+#else
   pwm_set_clkdiv(pwm_gpio_to_slice_num(AUDIO_PIN), ((float)clock_get_hz(clk_sys) / ((float)SOUNDRATE * 255.0f)) / REPETITION_RATE);
+#endif
 }
 static void pwm_audio_handle_buffer(void)
 {
@@ -1564,6 +1580,9 @@ static void pwm_audio_handle_buffer(void)
   last_flips = f;
 #endif
   fillsamples(buf, snd_nb_samples);
+#ifdef AUDIO_1DMA
+  pwm_scale(buf, snd_nb_samples);
+#endif
 #ifdef AUDIODIAG
   ad_busy += time_us_32() - t0;
 #endif
@@ -1591,7 +1610,12 @@ static void pwm_audio_init(int buffersize, void (*callback)(audio_sample * strea
     printf("sound buffer could not be allocated!!!!!\n");
     return;  
   }
+#ifdef AUDIO_1DMA
+  pwm_steps = pwm_calc_steps();
+  for (int i = 0; i < snd_nb_samples; i++) snd_buffer[i] = pwm_steps / 2;      // silence: half way
+#else
   memset((void*)snd_buffer,128, snd_nb_samples*sizeof(audio_sample));
+#endif
 
   gpio_set_function(AUDIO_PIN, GPIO_FUNC_PWM);
 #ifdef PICOCALC
@@ -1606,8 +1630,13 @@ static void pwm_audio_init(int buffersize, void (*callback)(audio_sample * strea
 
   // Setup PWM for audio output
   pwm_config config = pwm_get_default_config();
+#ifdef AUDIO_1DMA
+  pwm_config_set_clkdiv_int(&config, 1);
+  pwm_config_set_wrap(&config, pwm_steps - 1);
+#else
   pwm_config_set_clkdiv(&config, ((float)clock_get_hz(clk_sys) / ((float)SOUNDRATE * 255.0f)) / REPETITION_RATE);
   pwm_config_set_wrap(&config, 254);
+#endif
   pwm_init(audio_pin_slice, &config, true);
 
   snd_nb_samples = snd_nb_samples/2;

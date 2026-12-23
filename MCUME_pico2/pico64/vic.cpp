@@ -89,17 +89,17 @@ typedef uint16_t tpixel;
 #define MAXCYCLESSPRITES    (MAXCYCLESSPRITES0_2 + MAXCYCLESSPRITES3_7)
 
 // PicoC64: PAL (6569) or NTSC (6567R8), switched at run time (vic_set_ntsc).
-//   PAL:  63 cycles per line, raster X counter to $1F7. The line counter wraps after line
-//         LINECNT (312) as in Teensy64, so lines 0-312 are run: left as it is.
+//   PAL:  63 cycles per line, raster X counter to $1F7, 312 lines:
+//         lines 0-311 (Teensy64 also ran a line 312, so PAL frames were 63 cycles too long).
 //   NTSC: 65 cycles per line, 263 lines (0-262), raster X counter to $1FF. The 2 extra cycles
 //         are free CPU cycles after cycle 54, before the sprite 0-2 fetches (which, with their
 //         3 cycles of BA, end the line just as on PAL), so all other timing is shared.
 bool vic_ntsc = false;
-static int vic_last_line = LINECNT;         // the line after which the counter wraps to 0
+static int vic_last_line = LINECNT - 1;       // the line after which the counter wraps to 0
 static int spr_xmax = 0x1f7, spr_wrap = 504;
 void vic_set_ntsc(bool on) {
   vic_ntsc = on;
-  vic_last_line = on ? 262 : LINECNT;
+  vic_last_line = on ? 262 : LINECNT - 1;
   spr_xmax = on ? 0x1ff : 0x1f7;
   spr_wrap = on ? 512 : 504;
   if (cpu.vic.rasterLine > vic_last_line) cpu.vic.rasterLine = vic_last_line;

@@ -1633,7 +1633,7 @@ void emu_DrawVsync(void)
         uint64_t now = time_us_64();
         if (turbo) next_frame = 0;
         if (next_frame == 0 || now > next_frame + 100000) next_frame = now;   // first frame, or >100 ms behind: resync
-        next_frame += vic_ntsc ? 16715 : 19950;   // PAL as before; NTSC 1022727 Hz / (65 * 263) = 59.83 Hz
+        next_frame += vic_ntsc ? 16715 : 19950;   // PAL 985248 Hz / (63 * 312) = 50.12 Hz; NTSC 1022727 Hz / (65 * 263) = 59.83 Hz
         // sleep (WFE until a timer alarm) rather than spin: saves battery
         if (!turbo && time_us_64() + 200 < next_frame) sleep_until(from_us_since_boot(next_frame - 100));
         while (!turbo && time_us_64() < next_frame) tight_loop_contents();

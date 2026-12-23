@@ -105,8 +105,8 @@ void SID::input(int sample)
 int SID::output()
 {
 // JMH adapted hyperpetpico  
-//  const int range = 1 << 16;
-  const int range = 1 << 8;
+// PicoC64: 16-bit again (it was 8-bit for the PWM output, which now takes more)
+  const int range = 1 << 16;
   const int half = range >> 1;
   int sample = extfilt.output()/((4095*255 >> 7)*3*15*2/range);
   if (sample >= half) {
@@ -774,7 +774,7 @@ int SID::clock_fast(cycle_count& delta_t, short* buf, int n,
 #ifdef AUDIO_8BIT
     buf8[s++] = output()+128;
 #else
-    buf[s++*interleave] = output()+128;
+    buf[s++*interleave] = output();       // signed; pico_dsp.cpp scales it to the PWM
 #endif
   }
 
