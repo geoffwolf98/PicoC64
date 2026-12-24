@@ -141,6 +141,8 @@ static void digi_steer(void)
 #endif
 }
 
+uint32_t digi_position(void) { return digi_pos; }
+
 void AudioPlaySID::update(float samplerate, void * stream, int len) {
 	// only update if we're playing
 	if (!playing) return;

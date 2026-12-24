@@ -1,3 +1,4 @@
+#include "disknoise.h"
 #include "drive1541.h"
 #include "pico.h"
 #include "pico/stdlib.h"
@@ -536,6 +537,7 @@ void emu_KeyboardOnUp(int keymodifer, int key) {
 void  SND_Process( void * stream, int len )
 {
     playSID.update(SOUNDRATE, stream, len);
+    disknoise_mix((int16_t *)stream, len);
 }
 #endif  
 

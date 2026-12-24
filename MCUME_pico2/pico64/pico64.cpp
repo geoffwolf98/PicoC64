@@ -38,6 +38,7 @@ extern volatile bool audio_mute;
 
 #include <stdio.h>
 #include "pico_dsp.h"
+#include "disknoise.h"
 
 extern "C" {
   #include "../display/lcdspi/lcdspi.h"
@@ -45,16 +46,43 @@ extern "C" {
 
 volatile bool vbl=true;
 
-// PicoCalc keyboard: read raw press/release events from the STM32 FIFO.
-// Returns 1 and fills code/state if an event was read, 0 if FIFO empty or error.
-static int pc_kbd_event(int *code, int *state) {
-    uint8_t reg = 0x09;
-    uint8_t buf[2] = {0, 0};
-    if (i2c_write_timeout_us(I2C_KBD_MOD, I2C_KBD_ADDR, &reg, 1, false, 20000) < 0) return 0;
-    if (i2c_read_timeout_us(I2C_KBD_MOD, I2C_KBD_ADDR, buf, 2, false, 20000) < 0) return 0;
-    if (buf[0] == 0 && buf[1] == 0) return 0;
-    *state = buf[0];   // 1 pressed, 2 held, 3 released
-    *code  = buf[1];
+// ---- keyboard I2C, in the background (core 1 only). The link runs at 10 kHz, so a transfer
+// takes 2 to 3 ms. Every transfer here is 1 or 2 bytes and fits in the I2C hardware's FIFO: it
+// is started, core 1 goes on (or sleeps), and the interrupt at its STOP wakes the core again.
+static uint64_t kb_t0 = 0;
+static void kb_i2c_irq(void) { i2c_get_hw(I2C_KBD_MOD)->intr_mask = 0; }     // only there to wake core 1
+static void kb_i2c_init(void) {
+    init_i2c_kbd();
+    i2c_get_hw(I2C_KBD_MOD)->intr_mask = 0;
+    int irq = I2C0_IRQ + i2c_get_index(I2C_KBD_MOD);
+    irq_set_exclusive_handler(irq, kb_i2c_irq);
+    irq_set_enabled(irq, true);
+}
+// tx = NULL: read n bytes
+static void kb_i2c_start(const uint8_t *tx, int n) {
+    i2c_hw_t *hw = i2c_get_hw(I2C_KBD_MOD);
+    hw->enable = 0;                                  // also empties the FIFOs
+    hw->tar = I2C_KBD_ADDR;
+    hw->enable = 1;
+    (void)hw->clr_intr;
+    for (int k = 0; k < n; k++)
+        hw->data_cmd = (tx ? tx[k] : I2C_IC_DATA_CMD_CMD_BITS) | (k == n - 1 ? I2C_IC_DATA_CMD_STOP_BITS : 0);
+    kb_t0 = time_us_64();
+    hw->intr_mask = I2C_IC_INTR_MASK_M_STOP_DET_BITS;
+}
+// 0 still running, 1 done (bytes read are in rx), -1 failed or took over 25 ms
+static int kb_i2c_check(uint8_t *rx, int n) {
+    i2c_hw_t *hw = i2c_get_hw(I2C_KBD_MOD);
+    if (!(hw->raw_intr_stat & I2C_IC_RAW_INTR_STAT_STOP_DET_BITS)) {
+        if (time_us_64() - kb_t0 < 25000) return 0;
+        hw->intr_mask = 0; hw->enable = 0;
+        return -1;
+    }
+    hw->intr_mask = 0;
+    (void)hw->clr_stop_det;
+    if (hw->raw_intr_stat & I2C_IC_RAW_INTR_STAT_TX_ABRT_BITS) return -1;       // no answer
+    if ((int)hw->rxflr < n) return -1;
+    for (int k = 0; k < n; k++) rx[k] = (uint8_t)hw->data_cmd;
     return 1;
 }
 
@@ -109,102 +137,95 @@ bool repeating_timer_callback(struct repeating_timer *t) {
 // Runs on core 1 (from the audio loop), every 20 ms
 static volatile bool clk_pause = false, clk_paused = false;
 
-// Battery: STM32 register 0x0B, second byte = percent, bit 7 = charging.
-// Read every 5 s in two steps (write, then read on the next poll) so core 1 never waits.
+// Battery: STM32 register 0x0B, second byte = percent, bit 7 = charging (read every 5 s).
 static volatile int battery_pct = -1;
 static volatile bool battery_chg = false;
 // ---- backlights (STM32 registers 0x05 LCD, 0x0A keyboard; write = reg | 0x80, value)
-// Core 0 asks, core 1 (which owns the keyboard I2C bus) writes, one transfer per poll.
+// Core 0 asks, core 1 (which owns the keyboard I2C bus) writes.
 static volatile int lcd_bl_req = -1, kbd_bl_req = -1;
 static volatile uint32_t last_input_ms = 0;          // last key or pad activity, for auto-dim
-static bool backlight_poll(void) {
-    static int pending_read = 0;
-    if (pending_read) {                                // the STM32 answers a write with [reg, value]
-        uint8_t buf[2];
-        i2c_read_timeout_us(I2C_KBD_MOD, I2C_KBD_ADDR, buf, 2, false, 20000);
-        pending_read = 0;
-        return true;
+
+static void kbd_event(int code, int state) {
+    if (state == 2) return;                      // hold: key is already down
+    bool pressed = (state == 1);
+    last_input_ms = to_ms_since_boot(get_absolute_time());
+    if (code == 0xA5) ctrlDown = pressed;        // Ctrl: shortcuts below, and the C64 CTRL key
+    if (code == 0x89 && pressed) {               // F9: pelrun uf2loader menu, Ctrl+F9: restart
+        if (ctrlDown) {
+            watchdog_hw->scratch[0] = 0;
+        } else {
+            watchdog_hw->scratch[0] = 0xe98cc638u;
+            watchdog_hw->scratch[1] = 1;
+        }
+        watchdog_reboot(0, 0, 10);
+        while (true) tight_loop_contents();
     }
+    if (code == 0x90 && pressed && ctrlDown) {   // Ctrl+F10: screenshot (F10 never reaches the C64)
+        if (!inMenu) shotRequest = true;
+        return;
+    }
+    if (code >= 0xA1 && code <= 0xA5 && inMenu) return;   // modifiers: not for the menu
+    if (inMenu) {                            // menu open: keys go to the menu
+        if (pressed) menu_push(code);
+        return;
+    }
+    if (code == 0x90) {                          // F10: open menu
+        if (pressed) menuRequest = true;
+        return;
+    }
+    int m = joyMode ? joyMask(code) : 0;
+    if (m) {
+        if (pressed) joyBits |= m; else joyBits &= ~m;
+        emu_SetPad(joyBits | bt_mask);
+    } else if (state == 1 || state == 3) {
+        picoCalc_KeyEvent(code, pressed);
+    }
+}
+// One job at a time on the bus. A battery or backlight job is a write and, a poll later, a
+// read of the answer; the key FIFO is not read in between, as that lost key events.
+static void kbd_poll_core1(void) {
+#ifdef PICOCALC
+    enum { IDLE, KEY_W, KEY_R, BAT_W, BAT_R, BL_W, BL_R };
+    static uint8_t st = IDLE, then = IDLE;           // running now; the read owed at the next poll
+    static uint8_t nkeys = 0;
+    static uint16_t bat_ticks = 270;
+    static uint64_t next = 0;
+    static bool inited = false;
+    static const uint8_t reg_key = 0x09, reg_bat = 0x0b;
+    if (!inited) { kb_i2c_init(); inited = true; }
+
+    if (st != IDLE) {
+        uint8_t buf[2] = {0, 0};
+        int r = kb_i2c_check(buf, (st == KEY_R || st == BAT_R || st == BL_R) ? 2 : 0);
+        if (r == 0) return;
+        uint8_t was = st;
+        st = IDLE;
+        if (was == KEY_W && r > 0) { st = KEY_R; kb_i2c_start(NULL, 2); return; }
+        if (was == BAT_W && r > 0) then = BAT_R;
+        if (was == BL_W && r > 0) then = BL_R;       // the STM32 answers a write with [reg, value]
+        if (was == BAT_R && r > 0 && buf[0] == reg_bat) { battery_chg = buf[1] & 0x80; battery_pct = buf[1] & 0x7f; }
+        if (was == KEY_R && r > 0 && (buf[0] || buf[1])) {
+            kbd_event(buf[1], buf[0]);               // state: 1 pressed, 2 held, 3 released
+            if (++nkeys < 8 && !clk_pause) { st = KEY_W; kb_i2c_start(&reg_key, 1); return; }   // more?
+        }
+    }
+    if (clk_pause) { clk_paused = true; return; }    // core 0 wants the bus, or changes the clock
+    clk_paused = false;
+    uint64_t now = time_us_64();
+    if (now < next) return;
+    next = now + 17000;                              // core 1 wakes every 5.8 ms: every third time
+    nkeys = 0;
+    if (then != IDLE) { st = then; then = IDLE; kb_i2c_start(NULL, 2); return; }
     int v; uint8_t reg;
     if ((v = lcd_bl_req) >= 0) { lcd_bl_req = -1; reg = 0x05; }
     else if ((v = kbd_bl_req) >= 0) { kbd_bl_req = -1; reg = 0x0A; }
-    else return false;
-    uint8_t msg[2] = { (uint8_t)(reg | 0x80), (uint8_t)v };
-    if (i2c_write_timeout_us(I2C_KBD_MOD, I2C_KBD_ADDR, msg, 2, false, 20000) >= 0) pending_read = 1;
-    return true;
-}
-
-// Returns true when it used the I2C bus this poll: the keyboard is then not read in the
-// same poll, so its FIFO read can't land between the battery write and read (which lost
-// key events), and core 1 never spends extra time on I2C (which starved the audio: clicks).
-static bool battery_poll(void) {
-    static int phase = 0, ticks = 240;
-    if (phase == 0) {
-        if (++ticks < 250) return false;
-        ticks = 0;
-        uint8_t reg = 0x0b;
-        if (i2c_write_timeout_us(I2C_KBD_MOD, I2C_KBD_ADDR, &reg, 1, false, 20000) >= 0) phase = 1;
-        return true;
+    else reg = 0;
+    if (reg) {
+        uint8_t msg[2] = { (uint8_t)(reg | 0x80), (uint8_t)v };
+        st = BL_W; kb_i2c_start(msg, 2); return;
     }
-    uint8_t buf[2] = {0, 0};
-    phase = 0;
-    if (i2c_read_timeout_us(I2C_KBD_MOD, I2C_KBD_ADDR, buf, 2, false, 20000) >= 0 && buf[0] == 0x0b) {
-        battery_chg = buf[1] & 0x80;
-        battery_pct = buf[1] & 0x7f;
-    }
-    return true;
-}
-static void kbd_poll_core1(void) {
-#ifdef PICOCALC
-    if (clk_pause) { clk_paused = true; return; }
-    clk_paused = false;
-    static uint64_t next = 0;
-    uint64_t now = time_us_64();
-    if (now < next) return;
-    next = now + 20000;
-    static bool inited = false;
-    if (!inited) { init_i2c_kbd(); inited = true; }
-
-    if (backlight_poll()) return;
-    if (battery_poll()) return;
-    int code, state;
-    extern void core1_audio_service(void);
-    for (int n = 0; n < 8 && (core1_audio_service(), pc_kbd_event(&code, &state)); n++) {
-        if (state == 2) continue;                    // hold: key is already down
-        bool pressed = (state == 1);
-        last_input_ms = to_ms_since_boot(get_absolute_time());
-        if (code == 0xA5) ctrlDown = pressed;        // Ctrl: shortcuts below, and the C64 CTRL key
-        if (code == 0x89 && pressed) {               // F9: pelrun uf2loader menu, Ctrl+F9: restart
-            if (ctrlDown) {
-                watchdog_hw->scratch[0] = 0;
-            } else {
-                watchdog_hw->scratch[0] = 0xe98cc638u;
-                watchdog_hw->scratch[1] = 1;
-            }
-            watchdog_reboot(0, 0, 10);
-            while (true) tight_loop_contents();
-        }
-        if (code == 0x90 && pressed && ctrlDown) {   // Ctrl+F10: screenshot (F10 never reaches the C64)
-            if (!inMenu) shotRequest = true;
-            continue;
-        }
-        if (code >= 0xA1 && code <= 0xA5 && inMenu) continue;   // modifiers: not for the menu
-        if (inMenu) {                            // menu open: keys go to the menu
-            if (pressed) menu_push(code);
-            continue;
-        }
-        if (code == 0x90) {                          // F10: open menu
-            if (pressed) menuRequest = true;
-            continue;
-        }
-        int m = joyMode ? joyMask(code) : 0;
-        if (m) {
-            if (pressed) joyBits |= m; else joyBits &= ~m;
-            emu_SetPad(joyBits | bt_mask);
-        } else if (state == 1 || state == 3) {
-            picoCalc_KeyEvent(code, pressed);
-        }
-    }
+    if (++bat_ticks >= 287) { bat_ticks = 0; st = BAT_W; kb_i2c_start(&reg_bat, 1); return; }
+    st = KEY_W; kb_i2c_start(&reg_key, 1);
 #endif
 }
 
@@ -785,6 +806,8 @@ static void set_cpu_speed(int m) {
     cpu_mode = m;
 }
 
+static const char *dn_names[3] = {"OFF", "Quiet", "Loud"};
+
 // ---- settings file: c64/PICOC64.CFG
 static bool drive_redraw = false, bredraw_pending = false;
 // last folder of each file browser (P, 8, 9), kept in the settings file across restarts
@@ -812,6 +835,7 @@ static void cfg_save(void) {
     int k = snprintf(b, bsize, "scale=%d\nbt=%d\ncpu=%d\ntruedrive=%d\nlcd=%d\nkbl=%d\ndim=%d\n", scale_mode,
                      bt_enabled ? 1 : 0, cpu_mode, drive1541_enabled() ? 1 : 0, lcd_level, kbd_level, dim_mode);
     if (ntsc_pref) k += snprintf(b + k, bsize - k, "ntsc=1\n");
+    if (disknoise_level) k += snprintf(b + k, bsize - k, "drvnoise=%d\n", disknoise_level);
     // mounted disk images, so they come back after a reboot
     for (int dev = 8; dev <= 9; dev++)
         if (vdrive_mounted(dev) && k < (int)bsize - 1)
@@ -871,6 +895,7 @@ static void cfg_load(void) {
     if (strstr(b, "ntsc=1")) { ntsc_pref = true; c64_SetNTSC(true, true); }
     if ((p = strstr(b, "lcd=")) && p[4] >= '0' && p[4] <= '4') lcd_level = p[4] - '0';
     if ((p = strstr(b, "kbl=")) && p[4] >= '0' && p[4] <= '2') kbd_level = p[4] - '0';
+    if ((p = strstr(b, "drvnoise=")) && p[9] >= '0' && p[9] <= '2') disknoise_level = p[9] - '0';
     if ((p = strstr(b, "dim=")) && p[4] >= '0' && p[4] <= '3') dim_mode = p[4] - '0';
     apply_backlights();
     if (migrate) { cfg_save(); f_unlink(ROMSDIR "/CALC64.CFG"); }
@@ -1232,7 +1257,7 @@ static void run_menu(void) {
         mclear();
         mtext(0, 0, " PicoC64 " PICOC64_VERSION " menu", YELLOW);
         mtext(20, 0, "Esc/F5/F10 = back", GRAY);
-        int r = 2;
+        int r = 1;                                           // 19 rows: 1 to 19
         if (cart_mode) { snprintf(l, sizeof(l), "P  Load file [cart: %.18s]", cart_name()); mtext(1, r++, l); }
         else mtext(1, r++, "P  Load PRG, T64, cart or snapshot");
         snprintf(l, sizeof(l), "8  Drive 8: %-16.16s %s", vdrive_mounted(8) ? basename_of(vdrive_path(8)) : "(folder c64/)",
@@ -1245,6 +1270,8 @@ static void run_menu(void) {
         mtext(1, r++, l);
         mtext(1, r++, "A  Autostart drive 8 (LOAD\"*\",8,1)");
         snprintf(l, sizeof(l), "D  True drive 8 (fastload) [%s]", drive1541_enabled() ? "ON" : "OFF");
+        mtext(1, r++, l);
+        snprintf(l, sizeof(l), "I  True drive noise        [%s]", dn_names[disknoise_level]);
         mtext(1, r++, l);
         snprintf(l, sizeof(l), "J  Joystick                [%s]", jn[joyMode]);
         mtext(1, r++, l);
@@ -1365,6 +1392,7 @@ static void run_menu(void) {
             if (cart_mode) { show_message("True drive is off while a", "cartridge is in (P to eject)"); break; }
             if (!d1541_rom_loaded) { show_message("True drive needs the 1541 ROM:", "c64/roms/1541.bin"); break; }
             drive1541_enable(!drive1541_enabled()); cfg_save(); break;
+        case 'i': disknoise_level = (disknoise_level + 1) % 3; cfg_save(); break;
         case 'k': show_keys(); break;
         case 'e': power_screen(); break;
 #if PICOC64_WIFI
@@ -1520,15 +1548,15 @@ void emu_DrawVsync(void)
             snprintf(fpsbuf, sizeof(fpsbuf), "%3d%%", (int)(fps * (vic_ntsc ? 100.0f / 59.83f : 2.0f) + 0.5f));   // 100% = 50 (NTSC 59.83) fps
             frames = 0; t0 = now; pending = true;
 #ifdef AUDIODIAG
-            // core 1: share of time refilling audio, refills missed so far, longest gap between checks
+            // core 1: share of time refilling audio, share asleep, refills missed so far
             extern void audio_diag(uint32_t *, uint32_t *, uint32_t *);
-            uint32_t miss, busy, gap;
-            audio_diag(&miss, &busy, &gap);
+            uint32_t miss, busy, slept;
+            audio_diag(&miss, &busy, &slept);
             extern void digi_diag(int *, int *, int *);
             int dr, dl, dn;
             digi_diag(&dr, &dl, &dn);
             static char adbuf[44];
-            snprintf(adbuf, sizeof(adbuf), "SND%3lu%% M%lu G%lu R%3d%% L%-4d N%-3d", (unsigned long)(busy / 20000), (unsigned long)miss, (unsigned long)(gap / 1000), dr, dl, dn);
+            snprintf(adbuf, sizeof(adbuf), "SND%lu%% Z%lu%% M%lu R%d%% L%d N%d   ", (unsigned long)(busy / 20000), (unsigned long)(slept / 20000), (unsigned long)miss, dr, dl, dn);
             if (scales[scale_mode].H == 240 && !fb_dma_busy) {
                 lcd_set_text_colors(YELLOW, BLACK);
                 lcd_set_cursor(0, 308);

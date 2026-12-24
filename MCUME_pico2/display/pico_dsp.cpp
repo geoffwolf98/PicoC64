@@ -1497,10 +1497,10 @@ static uint16_t snd_sample_ptr = 0;     // sample index
 static audio_sample * audio_buffers[2]; // pointers to 2 samples buffers 
 static volatile int cur_audio_buffer;
 #ifdef AUDIODIAG
-// core 1 audio diagnostics: half-buffers played, refills missed, time spent refilling, longest gap
-static volatile uint32_t ad_flips, ad_missed, ad_busy, ad_gap;
-void audio_diag(uint32_t *missed, uint32_t *busy_us, uint32_t *gap_us) {
-  *missed = ad_missed; *busy_us = ad_busy; *gap_us = ad_gap; ad_busy = 0; ad_gap = 0;
+// core 1 audio diagnostics: half-buffers played, refills missed, time spent refilling, time asleep
+static volatile uint32_t ad_flips, ad_missed, ad_busy, ad_slept;
+void audio_diag(uint32_t *missed, uint32_t *busy_us, uint32_t *slept_us) {
+  *missed = ad_missed; *busy_us = ad_busy; *slept_us = ad_slept; ad_busy = 0; ad_slept = 0;
 }
 #define AD_FLIP() ad_flips++
 #else
@@ -1525,6 +1525,7 @@ static void __isr __time_critical_func(AUDIO_isr)()
   cur_audio_buffer = 1 - cur_audio_buffer;  AD_FLIP();
   dma_hw->ch[pwm_dma_chan].al3_read_addr_trig = (intptr_t)audio_buffers[cur_audio_buffer];
   dma_hw->ints1 = (1u << pwm_dma_chan);   
+  __dmb(); __sev();                       // wake core 1: a half-buffer to refill
 }
 #endif
 
@@ -1563,10 +1564,7 @@ void pwm_audio_retime(void) {
 static void pwm_audio_handle_buffer(void)
 {
 #ifdef AUDIODIAG
-  static uint32_t last_seen;
   uint32_t t0 = time_us_32();
-  if (last_seen && t0 - last_seen > ad_gap) ad_gap = t0 - last_seen;
-  last_seen = t0;
 #endif
   if (last_audio_buffer == cur_audio_buffer) {
     return;
@@ -1588,9 +1586,6 @@ static void pwm_audio_handle_buffer(void)
 #endif
   if (audio_mute) memset(buf, 0, snd_nb_samples * sizeof(audio_sample));
 }
-
-// lets long-running core 1 work (keyboard I2C at 10 kHz) refill audio buffers in between
-void core1_audio_service(void) { if (fillsamples != NULL) pwm_audio_handle_buffer(); }
 
 static void pwm_audio_reset(void)
 {
@@ -1739,6 +1734,16 @@ static void core1_func_tft() {
         if (fillsamples != NULL) pwm_audio_handle_buffer();
         if (core1_hook) core1_hook();
         __dmb();
+        // sleep until there may be something to do: AUDIO_isr (every 5.8 ms) and the keyboard's
+        // I2C interrupt both wake this core. An event since the last __wfe() is remembered, so
+        // one that comes in just before it is not missed.
+#ifdef AUDIODIAG
+        uint32_t z = time_us_32();
+        __wfe();
+        ad_slept += time_us_32() - z;
+#else
+        __wfe();
+#endif
     }
 }
 

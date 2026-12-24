@@ -55,4 +55,6 @@ private:
 };
 
 
+// PicoC64: the C64 cycle that playback has reached (core 1, after AudioPlaySID::update)
+uint32_t digi_position(void);
 #endif

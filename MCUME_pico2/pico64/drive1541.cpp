@@ -24,6 +24,7 @@ extern "C" {
 #define PRECISE_CPU_CYCLES 0
 #endif
 
+#include "disknoise.h"
 #define D1541_RAMFUNC   /* whole object is placed in RAM by memmap_pico64.ld */
 
 #include "roms.h"
@@ -63,6 +64,7 @@ public:
         gcr_offset = 0;
         disk_change_seq = 0;
         motor_on = false;
+        disknoise_event(DN_MOTOR_OFF);
         on_sync = false;
         byte_ready = false;
     }
@@ -72,13 +74,17 @@ public:
 
     void WriteSector();
     void FormatTrack();
-    void SetMotor(bool on) { motor_on = on; }
+    void SetMotor(bool on) { motor_on = on; disknoise_event(on ? DN_MOTOR_ON : DN_MOTOR_OFF); }
     void SetBitRate(uint8_t rate) {
         static const uint8_t cpb[4] = { 32, 30, 28, 26 };
         cycles_per_byte = cpb[rate];
     }
-    void MoveHeadOut() { if (motor_on && current_halftrack > 0) --current_halftrack; }
-    void MoveHeadIn()  { if (motor_on && current_halftrack < MAX_NUM_HALFTRACKS - 1) ++current_halftrack; }
+    void MoveHeadOut() {
+        if (!motor_on) return;
+        if (current_halftrack > 0) { --current_halftrack; disknoise_event(DN_STEP); }
+        else disknoise_event(DN_KNOCK);                 // against the track 1 stop
+    }
+    void MoveHeadIn()  { if (motor_on && current_halftrack < MAX_NUM_HALFTRACKS - 1) { ++current_halftrack; disknoise_event(DN_STEP); } }
 
     bool SyncFound(uint32_t c) { rotate_disk(c); return on_sync; }
     bool ByteReady(uint32_t c) { rotate_disk(c); return byte_ready; }
@@ -701,6 +707,7 @@ static bool d_init(void) {
 }
 
 void drive1541_enable(bool on) {
+    if (!on) disknoise_event(DN_MOTOR_OFF);
     if (on && !d1541_rom_loaded) on = false;          // no 1541 ROM on the SD card: no true drive
     if (on && !d_init()) return;
     d_on = on;
